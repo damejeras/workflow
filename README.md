@@ -131,9 +131,18 @@ The worker and reviewer talk directly. The worker reports their conclusion using
 provided with the assignment. The daemon trusts that report of independent approval. Inspect the
 reviewer's session if uncertain. No-change fulfilment is checked against the current primary revision.
 Approved changes land locally, one fast-forward at a time. Drift or failed verification sends the
-assignment back to the same pair. The daemon will not remove a checkout with unexpected changes or
-ignored files. After inspection and preserving anything useful, use `./wf retry-cleanup NAME --request ID`.
-Withdrawal deliberately preserves an existing checkout.
+assignment back to the same pair.
+
+After the daemon verifies integration and closes the objective, it removes that assignment's
+worktree and local branch. **All files left there are disposable**, including ignored output,
+untracked files and staged or unstaged edits. Save anything you need before reporting approval.
+No-change cleanup still preserves unexpected changes and ignored files other than unchanged
+templates. Withdrawal retains the checkout. Manual merges do not schedule cleanup.
+
+See `./wf list` for cleanup failures. Inspect the reported problem (for example, a locked
+worktree or an advanced branch) before using `./wf retry-cleanup NAME --request ID`.
+Retry applies the same discard policy to previously confirmed integrations without reopening
+the objective or repeating the merge.
 
 ## When a question needs attention
 

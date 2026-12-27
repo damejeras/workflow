@@ -1,4 +1,7 @@
-import { lstatSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
+import {
+  chmodSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync,
+} from "node:fs"
+import { rm } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 
 function ensure(ok: unknown, message: string): asserts ok {
@@ -11,6 +14,23 @@ function fullID(id: string) {
 
 const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false })
 const read = (path: string) => readFileSync(path, "utf8")
+
+function directoryID(path: string) {
+  const dir = lstatSync(path, { bigint: true })
+  ensure(dir.isDirectory() && realpathSync(path) === path, `Unsafe discard directory: ${path}`)
+  return `${dir.dev}:${dir.ino}:${dir.birthtimeNs}`
+}
+
+// Only directories need write permission. Never chmod a linked file or follow a symlink.
+function writableDirectories(path: Buffer) {
+  const entry = lstatSync(path)
+  if (!entry.isDirectory()) return
+  if ((entry.mode & 0o700) !== 0o700) chmodSync(path, entry.mode | 0o700)
+  for (const name of readdirSync(path, { encoding: "buffer" })) {
+    writableDirectories(Buffer.concat([path, Buffer.from("/"), name]))
+  }
+}
+
 const env = Object.fromEntries(
   Object.entries(process.env).filter(
     ([key]) =>
@@ -187,7 +207,7 @@ export function gitProject(root: string, owner: number | "ignore" = "ignore") {
       return (await run("for-each-ref", "--format=%(objectname) %(symref)", ref)).trimEnd()
     }
 
-    return { path, branch, ref, receipt, pending, tip, branchID }
+    return { name, path, branch, ref, receipt, pending, tip, branchID }
   }
 
   async function prepare(name: string, base: string) {
@@ -267,6 +287,61 @@ export function gitProject(root: string, owner: number | "ignore" = "ignore") {
     ensure((await primary()) === commit, `Inspect incomplete integration of ${commit} at ${main}`)
   }
 
+  async function discard(w: ReturnType<typeof worker>, commit: string) {
+    const trash = join(trees, `.discard-${w.name}`)
+    const ticket = `${w.receipt}.discard`
+    const list = (await run("worktree", "list", "--porcelain", "-z")).split("\0\0")
+    const registration = list.find((row) => row.startsWith(`worktree ${w.path}\0`))
+    ensure(
+      !list.some((row) =>
+        row.startsWith(`worktree ${w.path}/`) ||
+        row.startsWith(`worktree ${trash}/`) ||
+        row.startsWith(`worktree ${trash}\0`),
+      ),
+      `Preserving another worktree inside the discard paths for ${w.path}`,
+    )
+    if (registration) {
+      const fields = registration.split("\0")
+      ensure(
+        fields.includes(`branch ${w.ref}`) && fields.includes(`HEAD ${commit}`),
+        `Unexpected worktree registration at ${w.path}`,
+      )
+      ensure(!fields.some((field) => field.startsWith("locked")), `Worktree locked: ${w.path}`)
+    }
+
+    // Git can delete its ownership metadata even if recursive removal fails.
+    // Move the verified directory aside first; its identity survives a partial deletion.
+    if (stat(w.path)) {
+      ensure(registration && !stat(trash), `Unexpected checkout or discard path for ${w.path}`)
+      ensure((await w.tip(false, true)) === commit, `Preserving unexpected work at ${w.path}`)
+      if (stat(ticket)) unlinkSync(ticket)
+      writeFileSync(ticket, `${commit}:${directoryID(w.path)}`, { flag: "wx" })
+      renameSync(w.path, trash)
+    }
+    function verifyTrash() {
+      ensure(
+        stat(ticket)?.isFile() && read(ticket) === `${commit}:${directoryID(trash)}`,
+        `Missing discard evidence for ${trash}`,
+      )
+    }
+    if (registration) {
+      verifyTrash()
+      await mutate("worktree", "remove", "--force", w.path)
+    }
+    if (stat(trash)) {
+      verifyTrash()
+      try {
+        await rm(trash, { recursive: true })
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EACCES") throw error
+        verifyTrash()
+        writableDirectories(Buffer.from(trash))
+        await rm(trash, { recursive: true })
+      }
+    }
+    if (stat(ticket)) unlinkSync(ticket)
+  }
+
   async function cleanup(name: string, commit: string) {
     fullID(commit)
     const w = worker(name)
@@ -277,7 +352,13 @@ export function gitProject(root: string, owner: number | "ignore" = "ignore") {
     ensure(stat(w.receipt)?.isFile(), `No ownership record for ${w.path}`)
     ensure(!branch || branch === commit, `Preserving unexpected work on ${w.ref}: ${branch}`)
     await run("merge-base", "--is-ancestor", commit, head)
-    if (stat(w.path)) {
+    // Only closure queues cleanup. No-change always queues the original preparation
+    // base; only a verified landing can queue a different commit, even on old retries.
+    const base = read(w.receipt)
+    fullID(base)
+    if (commit !== base) {
+      await discard(w, commit)
+    } else if (stat(w.path)) {
       ensure((await w.tip()) === commit, `Preserving unexpected work at ${w.path}`)
       const ignored = await git(w.path, "ls-files", "--others", "--ignored", "--exclude-standard", "-z")
       for (const file of ignored.split("\0").filter(Boolean)) {

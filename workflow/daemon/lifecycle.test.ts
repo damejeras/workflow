@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
 import {
-  copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync,
+  copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
 } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
@@ -317,6 +317,7 @@ test("release holds survive restart and landing recovers after Git succeeded bef
   expect(readFileSync(join(t.primary, "result"), "utf8")).toBe("verified")
   expect(git(t.primary, "rev-parse", "HEAD")).toBe(commit)
   expect(t.api.engine.store.accounts()).toHaveLength(1)
+  writeFileSync(join(worker, "result"), "unstaged after recovery")
   await t.tick()
   expect(existsSync(worker)).toBe(false)
   t.restart()
@@ -382,7 +383,7 @@ test("simultaneous claimants and different retries cannot rewrite a recorded dec
   expect(t.current().intervention).toBeUndefined()
 })
 
-test("an unsuccessful check returns the change to its pair; cleanup preserves unexpected files", async () => {
+test("an unsuccessful check returns the change to its pair; only the landed assignment is discarded", async () => {
   const t = await fixture()
   const events = recordIntegrations(t.root)
   await t.tick()
@@ -402,10 +403,33 @@ test("an unsuccessful check returns the change to its pair; cleanup preserves un
   t.api.engine.config.check = ["true"]
   await t.report(report)
   await t.tick()
-  writeFileSync(join(path, "scratch"), "keep")
+  expect(t.current()).toBeUndefined()
+  const other = join(t.root, "worktrees", "other")
+  git(t.primary, "worktree", "add", "-b", "other", other, commit)
+  writeFileSync(join(other, "private"), "keep")
+  symlinkSync(other, join(path, "link"))
+  writeFileSync(join(t.primary, ".git/info/exclude"), "/.checks/\n")
+  mkdirSync(join(path, ".checks"))
+  writeFileSync(join(path, ".checks/err"), "ignored")
+  expect(git(path, "check-ignore", ".checks/err")).toBe(".checks/err")
+  writeFileSync(join(path, "scratch"), "untracked")
+  writeFileSync(join(path, "result"), "staged")
+  git(path, "add", "result")
+  writeFileSync(join(path, "result"), "unstaged")
+  git(t.primary, "worktree", "lock", path)
   await t.tick()
-  expect(readFileSync(join(path, "scratch"), "utf8")).toBe("keep")
-  expect((await t.request("list")).cleanup).toHaveLength(1)
+  expect((await t.request("list")).cleanup[0].error).toContain("locked")
+  await t.request("ack", "1", { shown: "user acknowledged" })
+  t.restart()
+  git(t.primary, "worktree", "unlock", path)
+  await t.request("retry-cleanup", o.name)
+  await t.tick()
+  expect((await t.request("list")).cleanup).toEqual([])
+  expect(existsSync(path)).toBe(false)
+  expect(git(t.primary, "branch", "--list", `objective/${o.name}`)).toBe("")
+  expect(git(other, "rev-parse", "HEAD")).toBe(commit)
+  expect(readFileSync(join(other, "private"), "utf8")).toBe("keep")
+  expect(git(t.primary, "rev-parse", "HEAD")).toBe(commit)
   expect(events()).toHaveLength(1)
 })
 test("owner withdrawal fences a verification result that arrives after cancellation", async () => {

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { closeSync, openSync, chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { closeSync, openSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { gitProject } from "./git"
 
@@ -55,6 +55,59 @@ test("setup templates, retry across restarts, exact local fast-forward and clean
   expect(existsSync(worker)).toBe(false)
   expect(run(remote, "git", "for-each-ref")).toBe("")
   expect(run(main, "git", "branch", "--list", "objective/one")).toBe("")
+})
+
+test("cleanup refuses an advanced branch and resumes between worktree and ref removal", async () => {
+  const { root, main, project, base } = await fixture()
+  const worker = await project.prepare("change", base)
+  const sha = commit(worker, "landed")
+  await project.land("change", base, sha)
+  const extra = commit(worker, "later")
+  await expect(project.cleanup("change", sha)).rejects.toThrow("unexpected work")
+  expect(run(worker, "git", "rev-parse", "HEAD")).toBe(extra)
+  run(worker, "git", "reset", "--hard", sha)
+  run(main, "git", "worktree", "remove", worker)
+  await gitProject(root).cleanup("change", sha)
+  expect(run(main, "git", "branch", "--list", "objective/change")).toBe("")
+})
+
+test("interrupted discard resumes only in the verified directory, even without Git metadata", async () => {
+  const { root, main, project, base } = await fixture()
+  const worker = await project.prepare("cut", base)
+  const sha = commit(worker, "candidate")
+  await project.land("cut", base, sha)
+  const other = join(root, "worktrees/other")
+  run(main, "git", "worktree", "add", "-b", "other", other, sha)
+  mkdirSync(join(worker, "cache"))
+  writeFileSync(join(worker, "cache/output"), "discard")
+  chmodSync(join(worker, "cache"), 0o555)
+
+  // Lose the response after Git has removed the registration.
+  writeFileSync(join(root, "git"), `#!/bin/sh
+"$REAL_GIT" "$@" || exit 1
+case " $* " in *" worktree remove "*) echo interrupted >&2; exit 1;; esac
+`, { mode: 0o755 })
+  const result = Bun.spawnSync([process.execPath, "-e", `
+    import { gitProject } from "./git"
+    await gitProject(process.env.ROOT).cleanup("cut", process.env.COMMIT)
+  `], {
+    cwd: import.meta.dir,
+    env: { ...process.env, REAL_GIT: Bun.which("git")!, PATH: root + ":" + process.env.PATH, ROOT: root, COMMIT: sha },
+  })
+  expect(result.stderr.toString()).toContain("interrupted")
+  const trash = join(root, "worktrees/.discard-cut")
+  rmSync(join(trash, ".git"))
+  renameSync(trash, join(root, "saved"))
+  mkdirSync(trash)
+  writeFileSync(join(trash, "private"), "keep")
+  await expect(gitProject(root).cleanup("cut", sha)).rejects.toThrow("discard evidence")
+  expect(readFileSync(join(trash, "private"), "utf8")).toBe("keep")
+  renameSync(trash, join(root, "unrelated"))
+  renameSync(join(root, "saved"), trash)
+  await gitProject(root).cleanup("cut", sha)
+  expect(existsSync(trash)).toBe(false)
+  expect(run(main, "git", "branch", "--list", "objective/cut")).toBe("")
+  expect(run(other, "git", "rev-parse", "HEAD")).toBe(sha)
 })
 
 test("mandatory check runs in worker with literal argv; reject dirty result and changed approval", async () => {
