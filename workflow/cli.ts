@@ -10,21 +10,24 @@ start | stop                        Resume or persistently pause coordination
 daemon                              Start in foreground (one per workspace)
 status | list | show ID             Inspect the workspace
 attach --authorized "basis"         Register the current orchestrator
-evaluate --file objective.md        Ask Jev all 19 questions
-create --file FILE --title TITLE --authorized "owner instruction" [--after 1,2]
+evaluate --file objective.md        Optional: inspect all 19 Jev scores
+create --file FILE --title TITLE --authorized "owner instruction" [--after 1,2] [--force]
 subscribe ID                        Follow another objective
 acquire ID --ref REF                Take an unassigned question
 release ID --ref REF                Relinquish an intervention
 takeover ID --ref REF --authorized "owner direction"
 resolve ID --ref REF --decision TEXT --basis TEXT [--takeover --authorized TEXT]
-  --file revised.md --authorized TEXT   Adopt evaluated amended contract
+  --file revised.md --authorized TEXT [--force]   Adopt amended contract
   --retry                               Retry without changing the contract
-revise ID --revision N --file FILE --authorized TEXT [--ref REF]
+revise ID --revision N --file FILE --authorized TEXT [--ref REF] [--force]
 withdraw ID --revision N --authorized TEXT [--ref REF]
 ack ID --shown TEXT                 Acknowledge a previously shown account
 hold --reason TEXT | clear-hold REF --evidence TEXT
 retry-cleanup NAME
 report ID --round TOKEN ...         Worker only; follow assignment instructions
+
+Contract submissions automatically check each Jev score (default minimum 0.70).
+Try without --force first. Revise where possible; --force overrides low scores only.
 
 For every workflow record mutation supply --request ID. Reuse it only for identical retries.
 Mutations use OPENCODE_SESSION_ID. Only the context hook accepts --session.
@@ -53,7 +56,7 @@ async function run() {
     " ",
   ))
     options[key] = { type: "string" }
-  for (const key of ["approved", "takeover", "retry"]) options[key] = { type: "boolean" }
+  for (const key of ["approved", "takeover", "retry", "force"]) options[key] = { type: "boolean" }
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options })
   if (positionals.length > 1) throw new Error("Unexpected positional arguments; see ./wf help")
   const args = Object.fromEntries(Object.entries(values).map(([k, v]) => [k, String(v)]))
@@ -65,6 +68,8 @@ async function run() {
     args.contract = args.file === "-" ? await Bun.stdin.text() : readFileSync(args.file, "utf8")
     delete args.file
   }
+  if (args.force && !(["create", "revise", "resolve"].includes(action) && args.contract !== undefined))
+    throw new Error("--force requires create, revise or resolve with --file")
   if (!(await connect(action))) return
   const response = await fetch("http://localhost/", {
     unix: socket,

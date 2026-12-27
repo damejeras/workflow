@@ -45,6 +45,41 @@ function workspace() {
   return { root, env, run, git, commit, status, state: join(env.XDG_STATE_HOME, "workflow", digest(root).slice(0, 20)) }
 }
 
+test("CLI submits the file to Jev despite legacy receipts and replays without model access", () => {
+  const { root, run, state, env } = workspace()
+  try {
+    mkdirSync(state, { recursive: true })
+    const store = new Store(join(state, "workflow.sqlite"))
+    const text = "Exact contract\n"
+    store.db.run("INSERT INTO orchestrators(session) VALUES (?)", [env.OPENCODE_SESSION_ID])
+    store.db.run("INSERT INTO evaluations VALUES (?,?)", [digest(text), env.OPENCODE_SESSION_ID])
+    store.db.close()
+    writeFileSync(join(root, "contract"), text)
+    writeFileSync(join(root, ".workflow/local.json"), JSON.stringify({ check: ["true"], jevThreshold: 0.9 }))
+    env.PATH = `${root}:${env.PATH}`
+    writeFileSync(join(root, "opencode"), `#!/usr/bin/env bun
+      const [, , api, operation, flag, payload] = process.argv
+      if (api !== "api" || operation !== "experimental.generate.decisions" || flag !== "--data") process.exit(1)
+      const {input, questions} = JSON.parse(payload)
+      if (input[0].text !== ${JSON.stringify(text)}) process.exit(1)
+      const answers = questions.map(({ name, type }) => ({ name, type, probability: 0.85 }))
+      console.log(JSON.stringify({data: {answers}}))
+    `, { mode: 0o755 })
+    const create = (...flags: string[]) => run("./wf", "create", "--file", "contract",
+      "--title", "test", "--authorized", "owner", "--request", ...flags)
+    const rejected = create("ordinary")
+    expect(rejected.exitCode).not.toBe(0)
+    expect(rejected.stderr.toString()).toContain("below 0.9")
+    expect(JSON.parse(run("./wf", "list").stdout.toString()).objectives).toEqual([])
+    expect(JSON.parse(create("override", "--force").stdout.toString()).id).toBe(1)
+    writeFileSync(join(root, "opencode"), "#!/bin/sh\nexit 1\n")
+    expect(create("another", "--force").stderr.toString()).toContain("unavailable")
+    expect(JSON.parse(create("override", "--force").stdout.toString()).replay).toBe(true)
+  } finally {
+    run("./wf", "stop")
+    rmSync(root, { recursive: true, force: true })
+  }
+}, 15000)
 test("the CLI connects to one local writer; a killed daemon can restart", async () => {
   const { root, env, run } = workspace()
   const start = () => Bun.spawn(["./wf", "daemon"], { cwd: root, env, stdout: "pipe", stderr: "pipe" })

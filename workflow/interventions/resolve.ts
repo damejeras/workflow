@@ -1,7 +1,6 @@
 import type { Store } from "../storage/store"
 import { find, requireText, type Command } from "../request"
 import { dispatch, token } from "../objectives/objective"
-import { checked } from "../objectives/create"
 
 export function intervene(store: Store, c: Command) {
   const { action, session, args } = c
@@ -31,11 +30,11 @@ export function intervene(store: Store, c: Command) {
       const basis = requireText(args.basis, "--basis")
       if (args.contract !== undefined) {
         requireText(args.authorized, "--authorized for amended contract")
-        o.contract = checked(store, c)
+        o.contract = requireText(args.contract, "--file")
         o.revision++
       } else if (args.retry !== "true") {
         throw new Error(
-          "Supply evaluated --file including the decision, or --retry for purely operational recovery",
+          "Supply --file including the decision, or --retry for purely operational recovery",
         )
       }
       o.lastDecision = `${decision} (${basis})`

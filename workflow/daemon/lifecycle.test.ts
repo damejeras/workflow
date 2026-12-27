@@ -9,6 +9,8 @@ import { Store } from "../storage/store"
 import { Service } from "./service"
 import { Coordinator, type Sessions } from "./reconcile"
 import { gitProject } from "../delivery/git"
+import questions from "../objectives/questions.json"
+import { jevThreshold } from "../config.json"
 import { token } from "../objectives/objective"
 
 const roots: string[] = []
@@ -26,6 +28,11 @@ function git(path: string, ...args: string[]) {
   return cmd.stdout.toString().trim()
 }
 
+const passing = () => questions.map(({ name, type }) => ({ name, type, probability: 1 }))
+async function offline() {
+  throw new Error("offline")
+}
+
 async function fixture() {
   const root = mkdtempSync(join(tmpdir(), "workflow-test-"))
   roots.push(root)
@@ -39,6 +46,7 @@ async function fixture() {
     worker: "a/gpt",
     reviewer: "b/opus",
     evaluator: "t/j",
+    jevThreshold,
     check: ["git", "diff", "--exit-code"],
     pollSeconds: 10,
     idleSeconds: 10,
@@ -63,17 +71,23 @@ async function fixture() {
     async interrupt() {},
   }
   const database = join(root, "state.db")
+  const jev: { ask: (text: string) => Promise<unknown> } = {
+    async ask() {
+      const scores = passing()
+      scores[0].probability = 0.70
+      return scores
+    },
+  }
   const service = () =>
     new Service(
       new Coordinator(root, new Store(database), config, gitProject(root), sessions),
-      async () => [],
+      text => jev.ask(text),
     )
   let api = service()
   function request(action: string, target = "", args: Record<string, string> = {}, session = A) {
     return api.handle({ action, target, session, args: { request: token(), ...args } })
   }
   for (const session of [A, B]) await request("attach", "", { authorized: "owner" }, session)
-  await request("evaluate", "", { contract })
   const create = { request: "first", title: "Order retries", contract, authorized: "owner" }
   await request("create", "", create)
   const tick = async () => {
@@ -88,6 +102,7 @@ async function fixture() {
     primary,
     base,
     create,
+    jev,
     request,
     current,
     report,
@@ -170,12 +185,82 @@ test("a rejected hook leaves integration intact and a project hook cannot opt in
   }
 })
 
+test("inspection grants no approval; creation lists all warnings and force only overrides scores", async () => {
+  const t = await fixture()
+  const args = { ...t.create, contract: "  another contract\n", request: "ordinary" }
+  const scores = passing()
+  scores[0].probability = 0.69
+  t.jev.ask = async text => {
+    expect(text).toBe(args.contract)
+    expect(t.api.engine.store.db.inTransaction).toBe(false)
+    return scores
+  }
+  await t.request("evaluate", "", { contract: args.contract })
+  await expect(t.request("create", "", args)).rejects.toThrow(`Q1 (0.69): ${questions[0].instructions}`)
+  scores[18].probability = 0
+  const error = await t.request("create", "", args).catch(e => e.message)
+  for (const fragment of ["0.7", "Q1 (0.69)", "Q19 (0)", questions[18].instructions, "--file", "--force"])
+    expect(error).toContain(fragment)
+  expect(error).not.toContain("Q2 (")
+  expect(t.api.engine.store.list()).toHaveLength(1)
+  const forced = { ...args, request: "override", force: "true" }
+  await expect(t.request("create", "", forced, "ses_unknown")).rejects.toThrow("Attach")
+  await expect(t.request("create", "", { ...forced, authorized: "" })).rejects.toThrow("authorized")
+  await expect(t.request("create", "", { ...forced, title: "a\nb" })).rejects.toThrow("one line")
+  expect((await t.request("create", "", forced)).id).toBe(2)
+  let calls = 0
+  t.jev.ask = async () => {
+    calls++
+    return offline()
+  }
+  expect((await t.request("create", "", forced)).replay).toBe(true)
+  expect(calls).toBe(0)
+  await expect(t.request("create", "", { ...args, request: forced.request })).rejects.toThrow("reused")
+  expect(t.api.engine.store.list()).toHaveLength(2)
+})
+
+test("even forced creation requires a complete valid Jev response", async () => {
+  const t = await fixture()
+  const args = { ...t.create, request: "new", force: "true" }
+  const scores = passing()
+  for (const invalid of [
+    [], scores.slice(1), [...scores, scores[0]], [scores[1], ...scores.slice(1)],
+    [{ ...scores[0], type: "choice" }, ...scores.slice(1)],
+    ...[-0.1, 1.1, NaN, Infinity, "1"].map(probability => [{ ...scores[0], probability }, ...scores.slice(1)]),
+  ]) {
+    t.jev.ask = async () => invalid
+    await expect(t.request("create", "", args)).rejects.toThrow("Jev")
+  }
+  t.jev.ask = offline
+  await expect(t.request("create", "", args)).rejects.toThrow("offline")
+  expect(t.api.engine.store.list()).toHaveLength(1)
+})
+
+test("revision honors the configured minimum and preserves the assignment on rejection", async () => {
+  const t = await fixture()
+  await t.tick()
+  const before = t.current()
+  t.api.engine.config.jevThreshold = 0.8
+  const args = { revision: "1", authorized: "owner", contract: "amended", request: "edit" }
+  const scores = passing()
+  scores[0].probability = 0.79
+  t.jev.ask = async () => scores
+  await expect(t.request("revise", "1", args)).rejects.toThrow("below 0.8")
+  const forced = { ...args, force: "true", request: "forced" }
+  await expect(t.request("revise", "1", { ...forced, revision: "2" })).rejects.toThrow("Changed")
+  expect(t.current()).toEqual(before)
+  await t.request("revise", "1", forced)
+  expect(t.current()).toMatchObject({ contract: args.contract, revision: 2, worker: before.worker })
+  t.jev.ask = offline
+  expect((await t.request("revise", "1", forced)).replay).toBe(true)
+  scores[0].probability = 0.8
+  t.jev.ask = async () => scores.reverse()
+  await t.request("revise", "1", { ...args, revision: "2", contract: "at cutoff" })
+  expect(t.current().revision).toBe(3)
+})
 test("creation is evaluated, idempotent and survives closure without keeping the contract", async () => {
   const t = await fixture()
   const events = recordIntegrations(t.root)
-  await expect(
-    t.request("create", "", { ...t.create, request: "second", contract: "other" }),
-  ).rejects.toThrow("evaluate")
   const name = t.current().name
   const path = (state: string) => join(t.root, "objectives", state, name + ".md")
   expect(existsSync(path("queued"))).toBe(true)
@@ -233,23 +318,33 @@ test("ownership survives restart, rejects A→B→A, and a new contract fences o
     authorized: "yes",
     takeover: "true",
   }
-  await expect(t.request("resolve", "1", answer, B)).rejects.toThrow("evaluate")
-  expect(t.current().intervention?.ref).toBe(again.ref)
-  const offline = new Service(t.api.engine, async () => {
-    throw new Error("offline")
-  })
-  await expect(
-    offline.handle({ action: "evaluate", target: "", session: B, args: { contract: revised } }),
-  ).rejects.toThrow("offline")
+  const before = t.current()
+  const scores = passing()
+  scores[2].probability = 0.1
+  t.jev.ask = async () => scores
+  await expect(t.request("resolve", "1", answer, B)).rejects.toThrow("Q3")
+  const forced = { ...answer, request: "decision", force: "true" }
+  await expect(t.request("resolve", "1", { ...forced, takeover: "false" }, B)).rejects.toThrow("Acquire")
+  t.jev.ask = offline
+  await expect(t.request("resolve", "1", forced, B)).rejects.toThrow("offline")
+  expect(t.current()).toEqual(before)
   t.restart()
-  await t.request("evaluate", "", { contract: revised }, B)
-  await t.request("resolve", "1", answer, B)
+  t.jev.ask = async () => scores
+  await t.request("resolve", "1", forced, B)
+  t.jev.ask = offline
+  expect((await t.request("resolve", "1", forced, B)).replay).toBe(true)
+  t.jev.ask = async () => passing()
   await t.tick()
   expect(t.current().revision).toBe(2)
   expect([...t.messages.values()].filter((text) => text.includes(revised))).toHaveLength(2)
   await expect(t.report({ round: old.round, question: "obsolete" })).rejects.toThrow("Obsolete")
   await t.report({ question: "second" })
   await expect(t.request("resolve", "1", answer, B)).rejects.toThrow("Stale")
+  t.jev.ask = offline
+  await t.request("resolve", "1", {
+    ref: t.current().intervention!.ref, decision: "retry", basis: "operational",
+    takeover: "true", authorized: "yes", retry: "true",
+  }, B)
 })
 
 test("a lost prompt acknowledgment and restart reuse both peer and prompt identities", async () => {

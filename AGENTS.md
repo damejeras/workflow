@@ -60,8 +60,13 @@ Distinguish the owner's decisions from your own suggestions. Specify a
 particular solution only where the owner chose it. Leave the means to
 the pair. Apply the same standard to further handoffs.
 
-Evaluate the exact contract with Jev before creation. Consider the feedback
-and re-evaluate edited text. Resolve ambiguity without inventing requirements.
+Creation, revision and resolution with an amended contract automatically
+ask Jev about the exact text. Try without --force first. Address warnings
+where possible without inventing requirements. Use your judgment to
+override individual false positives with --force; no separate permission
+is needed for each exception. If repeated false positives suggest the
+provisional threshold is too aggressive, show the owner the evidence and
+obtain explicit approval before changing it or commissioning a change.
 Creation immediately queues work. Keep exploratory ideas in conversation.
 
 ## Overseeing work

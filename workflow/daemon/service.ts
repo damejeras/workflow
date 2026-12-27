@@ -1,7 +1,7 @@
 import { log } from "./control"
-import { mutate } from "../commands"
+import { mutation } from "../commands"
 import { find, describe, requireText, type Command } from "../request"
-import { digest, evaluate } from "../objectives/evaluate"
+import { checkQuality, digest, evaluate } from "../objectives/evaluate"
 import { snapshot } from "../objectives/objective"
 import { render } from "../view/render"
 import { context, overview } from "./context"
@@ -12,7 +12,7 @@ export class Service {
 
   constructor(
     readonly engine: Coordinator,
-    readonly evaluateText = evaluate,
+    readonly ask?: Parameters<typeof evaluate>[2],
   ) {}
 
   publish() {
@@ -39,13 +39,31 @@ export class Service {
       if (!(await sessions.root(session, root)))
         throw new Error("Expected an independent owner-facing workspace session")
     }
+    const submission = action === "create" || action === "revise" ||
+      (action === "resolve" && args.contract !== undefined)
+    if (args.force !== undefined && !submission)
+      throw new Error("--force applies only to create, revise and resolve with --file")
     if (action === "evaluate") {
       if (!store.registered(session)) throw new Error("Attach your session first")
       const contract = requireText(args.contract, "--file")
-      const answers = await this.evaluateText(contract, config.evaluator)
-      const key = digest(contract)
-      store.db.run("INSERT OR IGNORE INTO evaluations VALUES (?,?)", [key, session])
-      return { digest: key, answers }
+      const answers = await evaluate(contract, config.evaluator, this.ask)
+      return { digest: digest(contract), answers }
+    }
+    const change = mutation(store, c, config)
+    if (submission) {
+      const prior = change.replay()
+      if (prior) return prior
+      if (!store.registered(session)) throw new Error("Attach this owner-facing session first")
+      const contract = requireText(args.contract, "--file")
+      try {
+        const answers = await evaluate(contract, config.evaluator, this.ask)
+        if (args.force !== "true") checkQuality(answers, config.jevThreshold)
+      } catch (error) {
+        // An identical request may have committed while Jev was running.
+        const concurrent = change.replay()
+        if (concurrent) return concurrent
+        throw error
+      }
     }
     if (this.engine.landing && ["hold", "clear-hold"].includes(action))
       throw new Error("Local integration in progress; retry after it finishes")
@@ -55,9 +73,12 @@ export class Service {
       busy.has(Number(target)) &&
       !changingAssessment &&
       !["report", "subscribe", "ack"].includes(action)
-    )
+    ) {
+      const prior = submission && change.replay()
+      if (prior) return prior
       throw new Error("Objective operation in flight; retry the same request shortly")
-    const result = mutate(store, c, config)
+    }
+    const result = change.commit()
     this.publish()
     return result
   }

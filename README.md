@@ -115,14 +115,21 @@ describing the desired condition, why it matters, scope, constraints, owner deci
 criteria. Check related work. Once authorized:
 
 ```sh
-./wf evaluate --file /path/to/contract.md
-# Consider all 19 advisory results. Re-evaluate after edits.
 ./wf create --file /path/to/contract.md --title 'Order retries' \
   --authorized 'Owner requested implementation through local integration' --request orders-1
 ```
 
-Evaluation sends the text to the configured Jev model via OpenCode. It needs model access; no
-substitution or bypass on failure. Registration, evaluation and creation must use the same session.
+From a registered session, `create`, `revise` and `resolve --file` automatically send the exact
+contract to Jev via OpenCode. `./wf evaluate --file /path/to/contract.md` is optional inspection;
+it grants no approval. Each of the 19 probabilities must meet the provisional minimum
+(`jevThreshold`, default 0.70, inclusive). Rejection lists every low score and leaves work unchanged.
+
+Try without `--force` first and address warnings where possible. Use your judgment to resubmit
+individual exceptions with `--force` and a fresh request ID without asking permission each time.
+Only low scores can be overridden. An unavailable or invalid evaluation still blocks submission.
+If repeated false positives suggest the threshold is too aggressive, present evidence to the owner
+and obtain explicit approval before changing it in `.workflow/local.json` or commissioning a change.
+
 Reuse a request ID for identical retries. Change it for a new action. Pass `--after 5,7` to wait for
 earlier objectives. Creation queues immediately and returns preallocated peer IDs. No draft or second
 backlog. To follow another assignment, use `./wf subscribe 11 --request follow-11`.
@@ -151,7 +158,7 @@ Use `./wf show ID` for the current reference. Acquire before intervening:
 
 ```sh
 ./wf acquire 9 --ref int_CURRENT --request handle-9
-# Use the NEW reference from acquire. Evaluate any amended contract first.
+# Use the NEW reference from acquire.
 ./wf resolve 9 --ref int_NEW --decision 'Retain the agreed invoice fields' \
   --basis 'Owner clarified retention scope' --file /path/to/amended.md \
   --authorized 'Owner approved revised terms' --request answer-9

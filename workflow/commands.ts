@@ -7,12 +7,12 @@ import { report } from "./assignments/report"
 
 // All remote requests run outside this transaction. Store only minimal receipts,
 // never a completed contract or the contents of a peer's conversation.
-export function mutate(store: Store, c: Command, config: Config) {
+export function mutation(store: Store, c: Command, config: Config) {
   const { db } = store
   const { session, action, args } = c
   const request = requireText(args.request, "--request (stable across retries)")
   const fingerprint = digest(JSON.stringify([action, c.target, Object.entries(args).sort()]))
-  return db.transaction(() => {
+  function replay() {
     const prior = db
       .query<{ fingerprint: string; result: string }, [string, string]>(
         "SELECT fingerprint,result FROM receipts WHERE caller=? AND request=?",
@@ -22,6 +22,11 @@ export function mutate(store: Store, c: Command, config: Config) {
       if (prior.fingerprint !== fingerprint) throw new Error("Request ID reused with different input")
       return { ...JSON.parse(prior.result), replay: true }
     }
+  }
+
+  const commit = db.transaction(() => {
+    const prior = replay()
+    if (prior) return prior
     const result = change(store, c, config)
     db.run("INSERT INTO receipts VALUES (?,?,?,?)", [
       session,
@@ -30,7 +35,8 @@ export function mutate(store: Store, c: Command, config: Config) {
       JSON.stringify(result),
     ])
     return result
-  })()
+  })
+  return { replay, commit }
 }
 
 function change(store: Store, c: Command, config: Config) {

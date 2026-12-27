@@ -22,6 +22,8 @@ export function settings(): Config {
     ...read(join(import.meta.dir, "config.json")),
     ...(existsSync(local) && read(local)),
   }
+  if (!Number.isFinite(config.jevThreshold) || config.jevThreshold < 0 || config.jevThreshold > 1)
+    throw new Error("jevThreshold must be a probability in [0,1]")
   for (const model of [config.worker, config.reviewer, config.evaluator]) {
     if (
       !/^[\w.-]+\/[\w.-]+(#[\w.-]+)?$/.test(model) ||

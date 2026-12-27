@@ -42,6 +42,7 @@ export type Config = {
   worker: string
   reviewer: string
   evaluator: string
+  jevThreshold: number
   check: string[]
   pollSeconds: number
   idleSeconds: number

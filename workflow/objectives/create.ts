@@ -1,20 +1,11 @@
 import { dispatch, token } from "./objective"
-import { digest } from "./evaluate"
 import type { Store } from "../storage/store"
 import { find, requireText, type Command, type Config } from "../request"
-
-export function checked(store: Store, c: Command) {
-  const text = requireText(c.args.contract, "--file")
-  const key = digest(text)
-  if (!store.db.query("SELECT 1 FROM evaluations WHERE digest=? AND session=?").get(key, c.session))
-    throw new Error("Run evaluate on these exact contents and consider its feedback first")
-  return text
-}
 
 export function create(store: Store, c: Command, config: Config) {
   const { args, session } = c
   requireText(args.authorized, "--authorized (owner instruction)")
-  const contract = checked(store, c)
+  const contract = requireText(args.contract, "--file")
   const title = requireText(args.title, "--title")
   if (/[\r\n]/.test(title)) throw new Error("Title must fit on one line")
   const slug =
@@ -69,7 +60,7 @@ export function revise(store: Store, c: Command) {
     o.round = token("cancel_")
   } else {
     o.pauseBeforeDispatch = o.commissioned
-    o.contract = checked(store, c)
+    o.contract = requireText(args.contract, "--file")
     dispatch(
       o,
       "The owner revised the objective. Set aside superseded directions and reassess the current contract.",
