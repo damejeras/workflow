@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+tmp=$(mktemp -d)
+trap 'rm -r -- "$tmp"' EXIT
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.org
+export GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.org
+
+cd "$(dirname "$0")/.."
+git init -qb main "$tmp/source"
+cp -R .workflow AGENTS.md .gitignore "$tmp/source/"
+cd "$tmp/source"
+git add .
+git commit -qm initial
+git clone -q . "$tmp/user's workspace"
+cd "$tmp/user's workspace"
+
+if ./.workflow/setup 2>"$tmp/help"; then exit 1; fi
+grep -Fq 'git init worktrees/main' "$tmp/help"
+grep -Fq 'git clone <url> worktrees/main' "$tmp/help"
+grep -Fq './.workflow/setup' "$tmp/help"
+test ! -e worktrees
+git init -qb main worktrees/main
+project=worktrees/main
+mkdir "$project/hooks"
+printf '#!/bin/sh\necho ran >> .git-hook-log\n' > "$project/hooks/post-checkout"
+chmod +x "$project/hooks/post-checkout"
+git -C "$project" config core.hooksPath hooks
+echo /.git-hook-log > "$project/.gitignore"
+./.workflow/setup
+cmp .workflow/templates/AGENTS.md "$project/AGENTS.md"
+echo local > "$project/CLAUDE.md"
+echo ongoing > CURRENT.md
+./.workflow/setup
+grep -qx local "$project/CLAUDE.md"
+grep -qx ongoing CURRENT.md
+git add -A
+test -z "$(git status --porcelain)"
+git -C "$project" add -A
+git -C "$project" commit -qm initial
+git -C "$project" worktree add -q ../one
+test -f worktrees/one/.git-hook-log
+cmp .workflow/templates/CLAUDE.md worktrees/one/CLAUDE.md
+
+(
+    cd "$tmp/source"
+    echo updated > .workflow/templates/AGENTS.md
+    mkdir -p .workflow/templates/.agents/skills/sample
+    echo test > .workflow/templates/.agents/skills/sample/SKILL.md
+    git add .
+    git commit -qm update
+)
+git pull -q --ff-only
+git -C worktrees/one switch -qc another
+cmp "$project/AGENTS.md" worktrees/one/AGENTS.md
+test ! -e worktrees/one/.agents
+git -C worktrees/one worktree add -q ../two
+grep -qx updated worktrees/two/AGENTS.md
+test -f worktrees/two/.agents/skills/sample/SKILL.md
+git -C worktrees/two add -A
+test -z "$(git -C worktrees/two status --porcelain)"
+test -z "$(git status --porcelain)"
+
+echo 'Workflow checks passed.'

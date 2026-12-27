@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Setup calls us without arguments. Git supplies a null old HEAD on first checkout.
+if (( $# )) && [[ ! $1 =~ ^0+$ || $3 != 1 ]]; then
+    exit 0
+fi
+
+templates=$(cd -- "$(dirname -- "$0")/../templates" && pwd -P)
+exclude=$(git rev-parse --git-path info/exclude)
+shopt -s dotglob globstar nullglob
+
+for source in "$templates"/**/*; do
+    path=${source#"$templates"/}
+    if [[ -L $source || -L $path ]]; then
+        echo "Refusing to follow a symlink at $path" >&2
+        exit 1
+    fi
+    if [[ -d $source ]]; then
+        mkdir -p -- "$path"
+        continue
+    fi
+    if [[ -e $path ]] || git --literal-pathspecs ls-files --error-unmatch -- "$path" &>/dev/null; then
+        echo "Keeping existing $path" >&2
+        continue
+    fi
+
+    # Ignore only the file being copied, never an entire project directory.
+    if ! git check-ignore -q -- "$path"; then
+        mkdir -p -- "$(dirname -- "$exclude")"
+        pattern=$(printf '%s' "$path" | sed 's/[][?*\\ ]/\\&/g')
+        if [[ ! -f $exclude ]] || ! grep -Fxq -- "/$pattern" "$exclude"; then
+            printf '\n/%s\n' "$pattern" >> "$exclude"
+        fi
+        if ! git check-ignore -q -- "$path"; then
+            echo "Project ignore rules prevent excluding $path. Skipping it." >&2
+            continue
+        fi
+    fi
+    cp -n -- "$source" "$path"
+done
