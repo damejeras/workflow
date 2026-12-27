@@ -8,6 +8,7 @@ export class Store {
   constructor(path: string) {
     this.db = new Database(path, { create: true, strict: true })
     const schema = readFileSync(`${import.meta.dir}/schema.sql`, "utf8")
+    const events = readFileSync(`${import.meta.dir}/events.sql`, "utf8")
     const expected = new Database(":memory:")
     try {
       expected.exec(schema)
@@ -15,12 +16,18 @@ export class Store {
         db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version
       const shape = (db: Database) =>
         JSON.stringify(db.query("SELECT type,name,sql FROM sqlite_schema ORDER BY type,name").all())
+      const legacy = shape(expected)
+      expected.exec(events)
       if (version(this.db) !== 0 || version(expected) !== 0)
         throw new Error("Unsupported workflow state version; expected 0")
       const actual = shape(this.db)
-      if (actual !== "[]" && actual !== shape(expected))
+      if (actual !== "[]" && actual !== legacy && actual !== shape(expected))
         throw new Error("Incompatible workflow state schema")
-      if (actual === "[]") this.db.exec(schema)
+      if (actual === "[]" || actual === legacy)
+        this.db.transaction(() => {
+          if (actual === "[]") this.db.exec(schema)
+          this.db.exec(events)
+        })()
       this.db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000")
     } catch (error) {
       this.db.close()
@@ -41,7 +48,25 @@ export class Store {
     return { ...body, id: Number(row.lastInsertRowid) }
   }
 
-  save({ id, ...body }: Objective) {
+  private notify(id: number, kind: "blocked" | "integrated" | "satisfied") {
+    this.db.run(
+      `INSERT INTO events(session,objective,kind)
+       SELECT session,objective,? FROM subscriptions WHERE objective=?`,
+      [kind, id],
+    )
+  }
+
+  save(o: Objective, change?: "ownership") {
+    const update = () => {
+      if (change !== "ownership" && o.intervention && this.get(o.id)?.intervention?.ref !== o.intervention.ref)
+        this.notify(o.id, "blocked")
+      this.update(o)
+    }
+    if (this.db.inTransaction || !o.intervention) return update()
+    this.db.transaction(update)()
+  }
+
+  private update({ id, ...body }: Objective) {
     const result = this.db.run("UPDATE objectives SET body = ? WHERE id = ?", [JSON.stringify(body), id])
     if (!result.changes) throw new Error("Objective was closed")
   }
@@ -61,6 +86,7 @@ export class Store {
   }
 
   close(o: Objective, text: string, cleanupCommit?: string) {
+    if (o.phase !== "withdrawing") this.notify(o.id, o.phase === "landing" ? "integrated" : "satisfied")
     this.db.run("INSERT INTO accounts VALUES (?,?)", [o.id, `${o.name}: ${text}`])
     if (cleanupCommit)
       this.db.run("INSERT INTO cleanup(name,commit_id) VALUES (?,?)", [o.name, cleanupCommit])

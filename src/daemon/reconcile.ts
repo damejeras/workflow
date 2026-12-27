@@ -17,7 +17,7 @@ export interface Sessions {
     role: "worker" | "reviewer"
     objective: number
   }): Promise<void>
-  send(session: string, message: string, text: string, resume: boolean): Promise<void>
+  send(session: string, message: string, text: string, resume: boolean, delivery?: "queue"): Promise<void>
   status(session: string): Promise<SessionStatus>
   interrupt(session: string): Promise<void>
   root(session: string, directory: string): Promise<boolean>
@@ -26,6 +26,7 @@ export interface Sessions {
 export class Coordinator {
   busy = new Set<number>()
   landing = false
+  private waking = new Set<string>()
   private sweeping = false
 
   constructor(
@@ -67,6 +68,40 @@ export class Coordinator {
     }
     if (!pending && !this.landing && !eligible?.assessment?.commit) jobs.push(this.cleanup())
     await Promise.all(jobs)
+    const pendingWakes = this.store.db
+      .query<{ session: string }, []>("SELECT DISTINCT session FROM events WHERE accepted=0 AND injected=0")
+      .all()
+    await Promise.all(pendingWakes.map(({ session }) => this.wake(session)))
+  }
+
+  private async wake(session: string) {
+    if (this.waking.has(session) || this.paused()) return
+    this.waking.add(session)
+    try {
+      if (!(await this.sessions.root(session, this.root))) return
+      const status = await this.sessions.status(session)
+      if (status.running || status.waiting || status.pending || this.paused()) return
+
+      // A retry might return an old receipt or start a fresh turn. Arm new
+      // events for that turn too, but give them a separate ticket in case
+      // the old turn already finished without seeing them.
+      const db = this.store.db
+      db.run(
+        "UPDATE events SET message=? WHERE session=? AND accepted=0 AND injected=0 AND message IS NULL",
+        [token("msg_"), session],
+      )
+      const batch = db.query<{ message: string }, [string]>(
+        "SELECT message FROM events WHERE session=? AND accepted=0 AND injected=0 ORDER BY id LIMIT 1",
+      ).get(session)
+      if (!batch) return
+      const { message } = batch
+      await this.sessions.send(session, message, "", true, "queue")
+      db.run("UPDATE events SET accepted=1 WHERE session=? AND accepted=0 AND message=?", [session, message])
+    } catch {
+      console.info("Workflow wake deferred", { session })
+    } finally {
+      this.waking.delete(session)
+    }
   }
 
   private failed(o: Objective, error: unknown) {

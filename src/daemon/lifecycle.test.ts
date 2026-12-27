@@ -54,6 +54,7 @@ async function fixture() {
   }
   const peers = new Set<string>()
   const messages = new Map<string, string>()
+  const wakes: { session: string; message: string; resume: boolean; delivery?: string }[] = []
   const sessions: Sessions = {
     async root(id) {
       return [A, B].includes(id)
@@ -61,7 +62,11 @@ async function fixture() {
     async ensure({ id }) {
       peers.add(id)
     },
-    async send(id, message, text) {
+    async send(id, message, text, resume, delivery) {
+      if (!text) {
+        wakes.push({ session: id, message, resume, delivery })
+        return
+      }
       expect(peers.has(id)).toBe(true)
       if (messages.has(message)) expect(messages.get(message)).toEqual(text)
       messages.set(message, text)
@@ -110,6 +115,7 @@ async function fixture() {
     tick,
     peers,
     messages,
+    wakes,
     sessions,
     get api() {
       return api
@@ -330,6 +336,11 @@ test("creation is evaluated, idempotent and survives closure without keeping the
   expect((await t.request("report", "1", approved, worker)).replay).toBe(true)
   expect(await t.request("context", "", {}, B)).toContain("accounts pending")
   await t.request("ack", "1", { shown: "user acknowledged" }, B)
+  expect(t.wakes.map(w => w.session)).toEqual([A])
+  const notification = await t.request("context")
+  expect(notification).toContain('objective="1" type="satisfied"')
+  expect(notification).not.toContain("Already satisfied")
+  await t.request("context", "", { received: notification.match(/event id="(\d+)"/)[1] })
   expect(await t.request("context")).toBe("")
   const next = await t.request("create", "", { ...t.create, request: "second" })
   expect(next.id).toBe(2)
@@ -463,6 +474,119 @@ test("release holds survive restart and landing recovers after Git succeeded bef
   }])
 })
 
+test("integration survives subscription cleanup, restart and ambiguous wake admission", async () => {
+  const t = await fixture()
+  const other = "ses_other"
+  t.sessions.root = async () => true
+  await t.request("attach", "", { authorized: "owner" }, other)
+  await t.request("subscribe", "1", {}, B)
+  await t.tick()
+  const path = join(t.root, "worktrees", t.current().name)
+  git(path, "commit", "-qm", "deliver", "--allow-empty")
+  const commit = git(path, "rev-parse", "HEAD")
+  await t.report({ approved: "true", base: t.base, commit, evidence: "checks", account: "private summary" })
+  const status = t.sessions.status
+  t.sessions.status = async id => ({ ...await status(id), running: id === A, waiting: id === B })
+  await t.tick()
+  expect(git(t.primary, "rev-parse", "HEAD")).toBe(commit)
+  expect(t.api.engine.store.db.query("SELECT * FROM subscriptions").all()).toEqual([])
+  expect(t.wakes).toEqual([])
+  t.restart()
+  await t.request("ack", "1", { shown: "already shown" }, other)
+  t.sessions.root = async id => id !== B
+  t.sessions.status = status
+  const send = t.sessions.send
+  const injected: string[] = []
+  const sending = Promise.withResolvers<void>()
+  const fail = Promise.withResolvers<void>()
+  t.sessions.send = async (...args) => {
+    await send(...args)
+    injected.push(await t.request("context", "", {}, args[0]))
+    sending.resolve()
+    await fail.promise
+    throw new OpenCodeUnavailable("lost receipt")
+  }
+  const first = t.tick()
+  await sending.promise
+  await t.tick()
+  fail.resolve()
+  await first
+  expect(t.wakes.map(w => w.session)).toEqual([A])
+  expect(t.wakes[0]).toMatchObject({ resume: true, delivery: "queue" })
+  expect(injected[0]).toContain('objective="1" type="integrated"')
+  expect(injected[0]).not.toContain("private summary")
+  expect(await t.request("context", "", {}, other)).toBe("")
+  t.restart()
+  t.sessions.root = async () => true
+  t.sessions.send = send
+  await t.tick()
+  expect(t.wakes.filter(w => w.session === A)).toEqual([t.wakes[0], t.wakes[0]])
+  expect(t.wakes.filter(w => w.session === B)).toHaveLength(1)
+  expect(new Set(t.wakes.map(w => w.message)).size).toBe(2)
+  // No plugin receipt (e.g. lookup timed out): retain context without waking again.
+  t.restart()
+  await t.tick()
+  expect(t.wakes).toHaveLength(3)
+  expect(await t.request("context", "", {}, B)).toContain('type="integrated"')
+})
+
+test("a retry can inject later events without waking twice or consuming a later batch", async () => {
+  const t = await fixture()
+  await t.request("create", "", { ...t.create, request: "second" })
+  await t.tick()
+  await t.report({ question: "first" })
+  const send = t.sessions.send
+  t.sessions.send = async (...args) => {
+    await send(...args)
+    throw new OpenCodeUnavailable("offline")
+  }
+  await t.tick()
+  expect(t.wakes).toHaveLength(1)
+  const second = t.api.engine.store.get(2)!
+  await t.request("report", "2", { round: second.round, question: "second" }, second.worker)
+  t.restart()
+  t.sessions.send = send
+  await t.tick()
+  expect(t.wakes).toEqual([t.wakes[0], t.wakes[0]])
+  const text = await t.request("context")
+  expect(text).toContain('objective="1" type="blocked"')
+  expect(text).toContain('objective="2" type="blocked"')
+  const received = [...text.matchAll(/event id="(\d+)"/g)].at(-1)![1]
+  await t.request("context", "", { received })
+  t.restart()
+  await t.tick()
+  expect(t.wakes).toHaveLength(2)
+  expect(await t.request("context")).not.toContain("<event ")
+  expect(await t.request("context")).toContain("Blocked 1")
+})
+
+test("one idle turn sees distinct blocking episodes, excluding ownership changes and late followers", async () => {
+  const t = await fixture()
+  await t.tick()
+  await t.report({ question: "private question" })
+  await t.request("subscribe", "1", {}, B)
+  const { ref } = await t.request("acquire", "1", { ref: t.current().intervention!.ref })
+  await t.request("resolve", "1", { ref, decision: "retry", basis: "operational", retry: "true" })
+  const status = t.sessions.status
+  t.sessions.status = async id => ({ ...await status(id), pending: id === A })
+  await t.tick()
+  expect(t.wakes).toEqual([])
+  await t.report({ question: "private question" })
+  t.restart()
+  t.sessions.status = status
+  await Promise.all([t.tick(), t.tick()])
+  expect(t.wakes.map(w => w.session).sort()).toEqual([A, B])
+  const text = await t.request("context")
+  expect(text).not.toContain("private question")
+  const events = (value: string) => value.match(/<event .*type="blocked"\/>/g) ?? []
+  expect(new Set(events(text)).size).toBe(2)
+  expect(events(await t.request("context", "", {}, B))).toHaveLength(1)
+  const held = await t.request("acquire", "1", { ref: t.current().intervention!.ref })
+  await t.request("release", "1", { ref: held.ref })
+  await t.tick()
+  expect(t.wakes).toHaveLength(2)
+})
+
 test("a moved primary requires the original pair to reassess without losing local commits", async () => {
   const t = await fixture()
   const events = recordIntegrations(t.root)
@@ -484,6 +608,7 @@ test("a moved primary requires the original pair to reassess without losing loca
   expect(t.current()).toBeUndefined()
   expect(existsSync(path)).toBe(true)
   expect(events()).toEqual([])
+  expect(t.wakes).toEqual([])
 })
 
 test("withdrawing a prerequisite cannot silently start a dependent assignment", async () => {

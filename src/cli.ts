@@ -52,7 +52,7 @@ async function run() {
     return launch(action)
   }
   const options: Record<string, { type: "string" | "boolean" }> = {}
-  for (const key of "session request file title after authorized ref decision basis revision reason evidence shown round commit satisfied base account question recommendation".split(
+  for (const key of "session received request file title after authorized ref decision basis revision reason evidence shown round commit satisfied base account question recommendation".split(
     " ",
   ))
     options[key] = { type: "string" }
@@ -60,6 +60,8 @@ async function run() {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options })
   if (positionals.length > 1) throw new Error("Unexpected positional arguments; see ./bin/wf help")
   const args = Object.fromEntries(Object.entries(values).map(([k, v]) => [k, String(v)]))
+  if (args.received !== undefined && (action !== "context" || !/^[1-9]\d*$/.test(args.received)))
+    throw new Error("--received is reserved for context injection")
   if (args.session && action !== "context")
     throw new Error("--session is reserved for context injection")
   const session = args.session ?? caller

@@ -432,3 +432,23 @@ test("unsupported stored formats are refused without changing existing data", ()
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test("an exact pre-event database upgrades in place and partial event schemas fail closed", () => {
+  const root = mkdtempSync(join(tmpdir(), "upgrade-"))
+  try {
+    const path = join(root, "workflow.sqlite")
+    const legacy = new Database(path)
+    legacy.exec(readFileSync(join(import.meta.dir, "../storage/schema.sql"), "utf8"))
+    legacy.exec("INSERT INTO orchestrators(session) VALUES ('ses_owner'); INSERT INTO accounts VALUES (1,'pending')")
+    legacy.close()
+    const store = new Store(path)
+    expect(store.registered("ses_owner")).toBe(true)
+    expect(store.accounts()).toEqual([{ objective: 1, text: "pending" }])
+    expect(store.db.query("SELECT * FROM events").all()).toEqual([])
+    store.db.exec("ALTER TABLE events ADD COLUMN future")
+    store.db.close()
+    expect(() => new Store(path)).toThrow("schema")
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

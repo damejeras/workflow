@@ -101,7 +101,12 @@ A candidate that fails to start or crashes three times in quick succession falls
 to its predecessor. These checks cannot guarantee correct runtime behavior.
 If the installed shell script itself is broken, run `bun STATE/current/src/cli.ts status`
 with STATE replaced by the workspace state directory, and restore the script.
-Only SQLite user version 0 with the existing schema is supported. There is no migration.
+Only SQLite user version 0 is supported. Startup recognizes the exact
+[pre-event schema](../src/storage/schema.sql) and adds the
+[event table and indexes](../src/storage/events.sql) transactionally.
+Existing data stays in place. There is no backfill. Back up state before
+upgrading: older runtimes refuse the expanded database, including on
+automatic fallback. Recover forward with compatible code in that case.
 On a storage refusal keep the database and WAL together, stop coordination, back up
 the state directory and restore compatible code. Never reset a version marker to force startup.
 
@@ -116,16 +121,49 @@ prompt, even offline or unattached. Project sessions use their own instructions.
 Only attached roots can receive live workflow status. In an initialized workspace
 the hook may start the daemon without waiting for readiness, so status may
 be absent on the first call. Opening an editor window alone has no effect.
-The hook cannot wake an idle session. `./bin/wf list` and `./bin/wf show 11` work independently.
+
+### Subscription wakes
+
+Creation automatically subscribes the attached root. Other attached roots
+can use `./bin/wf subscribe 11 --request follow-11`. No monitor or extra
+setting is needed. The daemon records recipients when a new question blocks
+work, a change integrates locally, or verification confirms satisfaction
+without changes. Taking or releasing a question, ordinary progress, retries
+and withdrawal don't send notifications. New subscribers get future events.
+The event survives closure, account acknowledgment and daemon restart.
+
+On a poll, the daemon rechecks the root and waits for no running turn, inbox
+items, forms or permissions. It arms event IDs, objective numbers and types
+before sending an empty, resuming OpenCode prompt. Queue delivery protects
+a turn that starts during the check. The terminal shows the assistant reply;
+OpenCode retains an empty user item internally. The plugin gets the batch
+through `wf context`. Verify current facts with `./bin/wf list` and `show`:
+a question may already be resolved. These are status updates only. They
+grant no authority and never acknowledge owner accounts.
+
+A failed send retries on a later poll with the same message ID, including
+after restart. This relies on OpenCode retaining its deduplication records.
+Admission ends automatic prompting even if the lookup or model fails. Until
+the hook confirms injection, armed events can appear on a subsequent turn;
+a lost confirmation can repeat context. An unavailable or ineligible session
+can stay pending indefinitely. Check `./bin/wf status`, the daemon log and
+`./bin/wf list` if a reply is missing. Keep the root plugin enabled and
+current: omitting it leaves empty wakes without workflow guidance. A wake
+cannot guarantee a visible reply. Event records contain no report or
+question text; they take additional space as subscriptions receive events.
 
 Optional manual check: run `./src/tests/context` from the root with OpenCode
-2.6.7, `jq`, `ip`, an available `/mnt` mount point and user namespaces enabled.
+2.6.7, `tmux`, `jq`, `ip`, an available `/mnt` mount point and user namespaces enabled.
 It uses a private home, workspace and network with a local provider that never
 calls tools. It prints each fresh session's raw context index and the first model
 request's `[orchestration, local engineering]` flags. The live raw index shows
 discovered instruction files but omits context-hook additions in this version;
 the provider request confirms those additions. Expect `[true,false]` at root
 and `[false,true]` with only the assignment's `AGENTS.md` in the worktree.
+The probe attaches a disposable root, blocks a fixture objective, checks
+the second model request for the new event and compares terminal user
+blocks before and after the wake. It replays the ticket and checks for
+an idle session with no extra model request.
 
 ## After local integration
 

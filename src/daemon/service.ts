@@ -28,7 +28,16 @@ export class Service {
   async handle(c: Command) {
     const { store, root, sessions, config, busy } = this.engine
     const { action, target, session, args } = c
-    if (action === "context") return context(store, session)
+    if (action === "context") {
+      if (args.received !== undefined) {
+        store.db.run(
+          "UPDATE events SET injected=1 WHERE session=? AND injected=0 AND message IS NOT NULL AND id<=?",
+          [session, Number(args.received)],
+        )
+        return ""
+      }
+      return context(store, session)
+    }
     if (action === "list") return { ...overview(store), viewError: this.viewError }
     if (action === "show") return describe(find(store, target))
     if (action === "status")

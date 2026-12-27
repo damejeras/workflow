@@ -44,6 +44,8 @@ and obtain explicit approval before changing it in `config/workflow.json` or com
 Reuse a request ID for identical retries. Change it for a new action. Pass `--after 5,7` to wait for
 earlier objectives. Creation queues immediately and returns preallocated peer IDs. No draft or second
 backlog. To follow another assignment, use `./bin/wf subscribe 11 --request follow-11`.
+Creation and subscription [wake your idle root](../config/README.md#subscription-wakes)
+when work blocks, integrates or is verified as already satisfied.
 
 The worker and reviewer talk directly. The worker reports their conclusion using instructions
 provided with the assignment. The daemon trusts that report of independent approval. Inspect the

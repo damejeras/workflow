@@ -53,6 +53,6 @@ export function intervene(store: Store, c: Command) {
     }
   }
   b.ref = token("int_")
-  store.save(o)
+  store.save(o, "ownership")
   return { id: o.id, ref: b.ref, handler: b.handler }
 }

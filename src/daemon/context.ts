@@ -29,6 +29,12 @@ export function context(store: Store, session: string) {
       .map((s) => s.objective),
   )
   const lines: string[] = []
+  const events = store.db.query<{ id: number; objective: number; kind: string }, [string]>(
+    `SELECT id,objective,kind FROM events
+     WHERE session=? AND injected=0 AND message IS NOT NULL ORDER BY id`,
+  ).all(session)
+  for (const event of events)
+    lines.push(`<event id="${event.id}" objective="${event.objective}" type="${event.kind}"/>`)
   if (store.hold()) lines.push("Local integration paused by release hold.")
   const pending = store.accounts().map((a) => a.objective)
   if (pending.length)

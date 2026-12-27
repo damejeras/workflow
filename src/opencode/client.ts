@@ -106,10 +106,10 @@ export function client(request = api) {
       }
     },
 
-    async send(session: string, messageID: string, text: string, resume: boolean) {
+    async send(session: string, messageID: string, text: string, resume: boolean, delivery?: "queue") {
       if (!/^msg_[A-Za-z0-9_-]+$/.test(messageID)) throw new Error("Invalid OpenCode message ID")
       const item = await data<{ type: string; sessionID: string; id: string; payload: { text: string } }>(
-        `${sessionPath(session)}/prompt`, { id: messageID, text, resume },
+        `${sessionPath(session)}/prompt`, { id: messageID, text, resume, delivery },
       )
       if (item.type !== "user" || item.sessionID !== session || item.id !== messageID || item.payload.text !== text) {
         throw new Error(`OpenCode prompt receipt mismatch for ${messageID}`)

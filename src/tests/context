@@ -7,7 +7,7 @@ tmp=$(mktemp -d ./.context-XXXXXXXX)
 trap 'rm -rf -- "$tmp"' EXIT
 mkdir "$tmp/ws"
 cp -R src bin "$tmp/ws/"
-unshare -Urmn bash -ec '
+unshare -Urmn --pid --fork --kill-child --mount-proc bash -ec '
   ip link set lo up
   mount --bind "$1" /mnt
   cd /mnt
@@ -22,6 +22,8 @@ git -C worktrees/main -c user.name=test -c user.email=test@example.org commit -q
 mkdir templates
 echo LOCAL_ENGINEERING > templates/AGENTS.md
 ./bin/setup
+git add bin src
+git -c user.name=test -c user.email=test@example.org commit -qm runtime
 git -C worktrees/main worktree add -q ../one
 jq '.providers.openai.settings.baseURL = "http://127.0.0.1:8081/v1"' opencode.json > tmp && mv tmp opencode.json
 
@@ -50,7 +52,8 @@ Bun.serve({ port: 8081, async fetch(req) {
 }})
 PROVIDER
 bun ../provider.js &
-trap 'kill $!; opencode service stop' EXIT
+provider=$!
+trap 'tmux -S /mnt/t kill-server 2>/dev/null || :; ./bin/wf stop; kill $provider; opencode service stop' EXIT
 opencode --version
 opencode api get /api/info </dev/null >/dev/null
 for dir in "$PWD" "$PWD/worktrees/one"; do
@@ -62,6 +65,58 @@ for dir in "$PWD" "$PWD/worktrees/one"; do
   jq -r '.data | [.source, (.parts[] | select(.slot=="system") | .title)] | @tsv' /mnt/raw
   jq -ers '.[0] | tostring | [contains("# Orchestration"), contains("LOCAL_ENGINEERING")]' /mnt/requests
   if [[ $dir == "$PWD" ]]; then
+    export TERM=xterm-256color
+    tmux -S /mnt/t new-session -d -x 110 -y 34 "opencode -s $id"
+    capture() { tmux -S /mnt/t capture-pane -p; }
+    deadline=$((SECONDS + 20))
+    until capture | grep -q 'Reply OK'; do (( SECONDS < deadline )) || exit 1; done
+    capture > /mnt/before
+    echo '{"check":["true"],"pollSeconds":1}' > config/workflow.json
+    OPENCODE_SESSION_ID=$id ./bin/wf attach --authorized fixture --request probe
+    ./bin/wf stop
+    export ROOT_ID=$id
+    bun -e '
+      import { Store } from "./src/storage/store"
+      import { directory } from "./src/settings"
+      import { attention } from "./src/objectives/objective"
+      const store = new Store(`${directory}/workflow.sqlite`)
+      const o = store.create({
+        name: "001-probe", title: "Test", contract: "probe", revision: 1, origin: process.env.ROOT_ID,
+        worker: "ses_worker", reviewer: "ses_reviewer", phase: "working", dependsOn: [],
+        round: "work_1", instruction: "", updated: store.now(), attempts: 0, nudges: 0, reconciliations: 0,
+      })
+      store.subscribe(process.env.ROOT_ID, o.id)
+      attention(o, "UNTRUSTED_QUESTION")
+      store.save(o)
+    '
+    ./bin/wf start
+    until [[ $(capture | grep -c '^[[:space:]]*OK$') == 2 ]] &&
+          [[ $(capture | grep -c 'tok/s') == 2 ]]; do
+      (( SECONDS < deadline )) || { capture; tail -c 1000 /mnt/requests; exit 1; }
+    done
+    capture > /mnt/after
+    cat /mnt/after
+    diff <(grep '┃' /mnt/before | head -3) <(grep '┃' /mnt/after | head -3)
+    test "$(grep -c '┃' /mnt/after)" = "$(grep -c '┃' /mnt/before)"
+    jq -es 'length == 2 and
+      (.[0].input | tostring | contains("<event ") | not) and
+      (.[1].input | map(select(.role=="system" or .role=="developer") | .content) | flatten |
+        map(.text? // .) | join("") | contains("<event id=\"1\" objective=\"1\" type=\"blocked\"/>")) and
+      (.[1] | tostring | contains("UNTRUSTED_QUESTION") | not)' /mnt/requests
+    ./bin/wf stop
+    bun -e '
+      import { Store } from "./src/storage/store"
+      import { directory } from "./src/settings"
+      import { openCode } from "./src/opencode/client"
+      const db = new Store(`${directory}/workflow.sqlite`).db
+      const { session, message } = db.query("SELECT session,message FROM events WHERE accepted AND injected").get()
+      if (session !== process.env.ROOT_ID) throw Error("wrong recipient")
+      await openCode.send(session, message, "", true, "queue")
+      const status = await openCode.status(session)
+      if (status.running || status.pending) throw Error("duplicate wake")
+    '
+    jq -es 'length == 2' /mnt/requests
+    tmux -S /mnt/t kill-server
     ! grep -q 'LOCAL_ENGINEERING\|/AGENTS.md' /mnt/raw || exit 1
     jq -es '.[0] | tostring | contains("# Orchestration") and (contains("LOCAL_ENGINEERING")|not)' /mnt/requests
   else
