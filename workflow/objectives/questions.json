@@ -1,0 +1,97 @@
+[
+  {
+    "name": "Q1",
+    "type": "predicate",
+    "instructions": "Does the objective clearly describe what must be true?"
+  },
+  {
+    "name": "Q2",
+    "type": "predicate",
+    "instructions": "Is it clear why this condition matters to the project?"
+  },
+  {
+    "name": "Q3",
+    "type": "predicate",
+    "instructions": "Is the objective grounded in an established need or decision?"
+  },
+  {
+    "name": "Q4",
+    "type": "predicate",
+    "instructions": "Can the objective be understood without access to the conversation that created it?"
+  },
+  {
+    "name": "Q5",
+    "type": "predicate",
+    "instructions": "Would two independent agents agree on what successful completion means?"
+  },
+  {
+    "name": "Q6",
+    "type": "predicate",
+    "instructions": "Are all terms that materially affect the interpretation sufficiently defined?"
+  },
+  {
+    "name": "Q7",
+    "type": "predicate",
+    "instructions": "Does the objective represent one coherent outcome?"
+  },
+  {
+    "name": "Q8",
+    "type": "predicate",
+    "instructions": "Is it clear which circumstances, behaviors or components are covered?"
+  },
+  {
+    "name": "Q9",
+    "type": "predicate",
+    "instructions": "Can an agent determine where its responsibility ends?"
+  },
+  {
+    "name": "Q10",
+    "type": "predicate",
+    "instructions": "Does the objective avoid prescribing unnecessary implementation details?"
+  },
+  {
+    "name": "Q11",
+    "type": "predicate",
+    "instructions": "Would an alternative implementation that fully satisfies the intended outcome be acceptable?"
+  },
+  {
+    "name": "Q12",
+    "type": "predicate",
+    "instructions": "Would the objective remain meaningful if the relevant implementation were rewritten?"
+  },
+  {
+    "name": "Q13",
+    "type": "predicate",
+    "instructions": "Can an independent reviewer determine whether the objective is satisfied using observable evidence?"
+  },
+  {
+    "name": "Q14",
+    "type": "predicate",
+    "instructions": "Can the reviewer identify a concrete example of an unsatisfied objective?"
+  },
+  {
+    "name": "Q15",
+    "type": "predicate",
+    "instructions": "Can the reviewer distinguish partial satisfaction from complete satisfaction?"
+  },
+  {
+    "name": "Q16",
+    "type": "predicate",
+    "instructions": "Can the reviewer establish satisfaction without trusting the implementer's claims?"
+  },
+  {
+    "name": "Q17",
+    "type": "predicate",
+    "instructions": "Does the objective exclude trivial solutions that technically satisfy its wording while defeating its purpose?"
+  },
+  {
+    "name": "Q18",
+    "type": "predicate",
+    "instructions": "Can an agent evaluate whether the objective is already satisfied before making any changes?"
+  },
+  {
+    "name": "Q19",
+    "type": "predicate",
+    "instructions": "Does the objective remain intelligible even if the historical observations that motivated it are no longer accurate?"
+  }
+]

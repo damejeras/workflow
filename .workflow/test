@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+workspace=$PWD
 tmp=$(mktemp -d)
 trap 'rm -r -- "$tmp"' EXIT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -62,4 +63,8 @@ git -C worktrees/two add -A
 test -z "$(git -C worktrees/two status --porcelain)"
 test -z "$(git status --porcelain)"
 
+if [[ -d "$workspace/workflow" ]]; then
+    cd "$workspace"
+    bun test workflow
+fi
 echo 'Workflow checks passed.'

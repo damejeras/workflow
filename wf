@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -eu
+root=$(cd -P -- "$(dirname -- "$0")" && pwd)
+exec bun "$root/workflow/cli.ts" "$@"

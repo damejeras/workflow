@@ -1,0 +1,8 @@
+{
+  "worker": "openai/gpt-6.3-astra",
+  "reviewer": "claude-agent/claude-opus-5-5",
+  "evaluator": "typesafe/jev-1.16.0",
+  "check": [],
+  "pollSeconds": 10,
+  "idleSeconds": 600
+}

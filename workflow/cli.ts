@@ -1,0 +1,104 @@
+#!/usr/bin/env bun
+import { readFileSync } from "node:fs"
+import { parseArgs } from "node:util"
+import { caller, directory, prepareDirectory, root, socket } from "./settings"
+
+const help = `Usage: ./wf COMMAND [objective] [flags]
+
+daemon                              Start in foreground (one per workspace)
+status | list | show ID             Inspect the workspace
+attach --authorized "basis"         Register the current orchestrator
+evaluate --file objective.md        Ask Jev all 19 questions
+create --file FILE --title TITLE --authorized "owner instruction" [--after 1,2]
+subscribe ID                        Follow another objective
+acquire ID --ref REF                Take an unassigned question
+release ID --ref REF                Relinquish an intervention
+takeover ID --ref REF --authorized "owner direction"
+resolve ID --ref REF --decision TEXT --basis TEXT [--takeover --authorized TEXT]
+  --file revised.md --authorized TEXT   Adopt evaluated amended contract
+  --retry                               Retry without changing the contract
+revise ID --revision N --file FILE --authorized TEXT [--ref REF]
+withdraw ID --revision N --authorized TEXT [--ref REF]
+ack ID --shown TEXT                 Acknowledge a previously shown account
+hold --reason TEXT | clear-hold REF --evidence TEXT
+retry-cleanup NAME
+report ID --round TOKEN ...         Worker only; follow assignment instructions
+
+For every mutation supply --request ID. Reuse it only for identical retries.
+Mutations use OPENCODE_SESSION_ID. Only the context hook accepts --session.
+Use --file - to read the contract from standard input.`
+
+async function run() {
+  const [action, ...argv] = process.argv.slice(2)
+  if (!action || ["help", "--help", "-h"].includes(action)) return console.log(help)
+  if (action === "daemon") {
+    prepareDirectory()
+    const proc = Bun.spawn(
+      [
+        "flock",
+        "--nonblock",
+        "--no-fork",
+        `${directory}/daemon.lock`,
+        process.execPath,
+        `${root}/workflow/daemon/start.ts`,
+      ],
+      {
+        stdin: "inherit",
+        stdout: "inherit",
+        stderr: "inherit",
+      },
+    )
+    for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => proc.kill(sig))
+    const code = await proc.exited
+    if (code)
+      throw new Error(
+        "Daemon could not start or stopped unexpectedly. Check the configuration and ./wf status.",
+      )
+    return
+  }
+  const options: Record<string, { type: "string" | "boolean" }> = {}
+  for (const key of "session request file title after authorized ref decision basis revision reason evidence shown round commit satisfied base account question recommendation".split(
+    " ",
+  ))
+    options[key] = { type: "string" }
+  for (const key of ["approved", "takeover", "retry"]) options[key] = { type: "boolean" }
+  const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options })
+  if (positionals.length > 1) throw new Error("Unexpected positional arguments; see ./wf help")
+  const args = Object.fromEntries(Object.entries(values).map(([k, v]) => [k, String(v)]))
+  if (args.session && action !== "context")
+    throw new Error("--session is reserved for context injection")
+  const session = args.session ?? caller
+  delete args.session
+  if (args.file) {
+    args.contract = args.file === "-" ? await Bun.stdin.text() : readFileSync(args.file, "utf8")
+    delete args.file
+  }
+  const response = await fetch("http://localhost/", {
+    unix: socket,
+    method: "POST",
+    body: JSON.stringify({ action, session, target: positionals[0] ?? "", args }),
+    signal: AbortSignal.timeout(action === "context" ? 1500 : 80000),
+  })
+  const { result, error } = await response.json()
+  if (!response.ok) throw new Error(error ?? "Daemon rejected request")
+  if (action === "context") process.stdout.write(result)
+  else console.log(JSON.stringify(result, null, 2))
+}
+
+run().catch((error) => {
+  if (process.argv[2] === "context") return
+  if (error.code === "FailedToOpenSocket") {
+    console.error("Cannot reach the workflow daemon. Start ./wf daemon in this workspace.")
+    process.exitCode = 1
+    return
+  }
+  console.error(
+    error.code === "ENOENT" ||
+      error.code === "ECONNREFUSED" ||
+      error.code === "ConnectionRefused" ||
+      error.code === "FailedToOpenSocket"
+      ? `${error.message}. Check the path and ./wf daemon.`
+      : error.message,
+  )
+  process.exitCode = 1
+})

@@ -1,0 +1,127 @@
+# Objective workflow
+
+Clone this repository as your workspace. Your project has its own Git history in `worktrees/main/`.
+Open `objectives/` in your editor to see outstanding work. Each file is a generated, read-only view;
+the daemon restores it from local SQLite state. Use an orchestrator to revise an objective.
+
+```text
+objectives/queued/014-invoice-download.md
+objectives/active/011-order-retries.md       → worktrees/011-order-retries/
+objectives/blocked/009-data-retention.md
+```
+
+## Try it locally
+
+Linux, Bun 1.4, Git 2.54+ with named hooks, `flock`, and OpenCode V2 (tested against 2.6.7).
+No build or dependency install. The daemon uses the same local OpenCode service as the CLI.
+Use a disposable project first. This tool runs agents and project code as your user.
+
+```sh
+./.workflow/test
+git clone <project-url> worktrees/main   # ordinary checkout with an initial commit
+./.workflow/setup
+./wf help
+```
+
+Choose the project's required verification command. For example, for a Bun project:
+
+```sh
+printf '%s\n' '{"check":["bun","test"]}' > .workflow/local.json
+./wf daemon
+```
+
+The foreground daemon owns this workspace until stopped (Ctrl-C). Restart it after changing code or
+configuration. Settings in `.workflow/local.json` override [defaults](workflow/config.json).
+`check` is an argument array run in a clean assignment checkout; supply a script if setup is necessary.
+Check that the command and Git configuration are safe for local automation. No push, tags, remote
+deployment, or automatic release. Integration requires the exact reviewed commit and successful checks.
+No replay exception. Any rebase requires renewed review. Use a project with an appropriate Git identity.
+
+Keep the same workspace path, operating system user, OpenCode service, `XDG_STATE_HOME` and project.
+State lives under `${XDG_STATE_HOME:-$HOME/.local/state}/workflow/<workspace-hash>/`. Do not replace
+the primary repository or delete the state directory while assignments exist. Never run `git clean`
+in the outer workspace: ignored files include the entire project. The primary branch is pinned on
+first use. Use `./wf status` and `./wf list` from another terminal. No model is called by listing.
+
+## Work with your orchestrator
+
+Start OpenCode in the workspace root. At your explicit request, that session registers once:
+
+```sh
+./wf attach --authorized 'Owner requested orchestration here' --request register-1
+```
+
+`OPENCODE_SESSION_ID` identifies the caller. Mutations take their session identity from the OpenCode environment; only the context hook accepts `--session`.
+The workspace and socket are private to the local user. IDs identify cooperative agents; this is not
+authentication against other code running as that user. Forks must register afresh. For optional
+awareness on model calls, add `"plugins": ["./workflow/opencode"]` to the workspace `opencode.json`,
+preserving other plugins. Only registered root sessions receive context. The hook cannot wake an idle
+session. `./wf list` and `./wf show 11` work independently of the hook.
+
+Discuss the outcome before authorizing work. Prepare a Markdown contract outside `objectives/`
+describing the desired condition, why it matters, scope, constraints, owner decisions and observable
+criteria. Check related work. Once authorized:
+
+```sh
+./wf evaluate --file /path/to/contract.md
+# Consider all 19 advisory results. Re-evaluate after edits.
+./wf create --file /path/to/contract.md --title 'Order retries' \
+  --authorized 'Owner requested implementation through local integration' --request orders-1
+```
+
+Evaluation sends the text to the configured Jev model via OpenCode. It needs model access; no
+substitution or bypass on failure. Registration, evaluation and creation must use the same session.
+Reuse a request ID for identical retries. Change it for a new action. Pass `--after 5,7` to wait for
+earlier objectives. Creation queues immediately and returns preallocated peer IDs. No draft or second
+backlog. To follow another assignment, use `./wf subscribe 11 --request follow-11`.
+
+The worker and reviewer talk directly. The worker reports their conclusion using instructions
+provided with the assignment. The daemon trusts that report of independent approval. Inspect the
+reviewer's session if uncertain. No-change fulfilment is checked against the current primary revision.
+Approved changes land locally, one fast-forward at a time. Drift or failed verification sends the
+assignment back to the same pair. The daemon will not remove a checkout with unexpected changes or
+ignored files. After inspection and preserving anything useful, use `./wf retry-cleanup NAME --request ID`.
+Withdrawal deliberately preserves an existing checkout.
+
+## When a question needs attention
+
+All blocked questions stay discoverable via `./wf list`, including those held by other conversations.
+Use `./wf show ID` for the current reference. Acquire before intervening:
+
+```sh
+./wf acquire 9 --ref int_CURRENT --request handle-9
+# Use the NEW reference from acquire. Evaluate any amended contract first.
+./wf resolve 9 --ref int_NEW --decision 'Retain the agreed invoice fields' \
+  --basis 'Owner clarified retention scope' --file /path/to/amended.md \
+  --authorized 'Owner approved revised terms' --request answer-9
+```
+
+Use `--retry` instead of `--file` only for an operational retry without a contract change. A hold
+survives inactivity and restarts. `release` gives it up. `takeover` or `resolve --takeover` requires
+explicit owner direction or a definitive answer to that question. Never automatically resubmit an
+old answer under a new reference. Clarifications do not authorize new implementation while blocked.
+
+`revise` and `withdraw` require the observed revision and, if blocked, its current reference. Check
+the response before assuming a pending integration stopped. See `./wf help` for flags.
+Review pending accounts in `./wf list`. After presenting one in a visible reply, verify that reply on
+the next owner turn or obtain explicit acknowledgement, then `./wf ack ID --shown TEXT --request ID`.
+The live objective disappears on closure. Git carries the durable rationale for changes. No completed
+objective archive or Telegram integration.
+
+Releases are manual. Record failures with `./wf hold --reason TEXT --request ID`. The daemon cannot
+observe manual failures. Place a hold **before** release to guarantee a pause. After verifying the
+fix or revert, run `./wf clear-hold REFERENCE --evidence TEXT --request ID`.
+
+## Where to change things
+
+- [Peer instructions](agents/) are read when preparing new messages. Change them without rebuilding.
+- [Evaluation questions](workflow/objectives/questions.json) are read on evaluation.
+- [Lifecycle](workflow/objectives/), [interventions](workflow/interventions/), [worker reporting](workflow/assignments/).
+- [Daemon decisions](workflow/daemon/reconcile.ts), [local Git safety](workflow/delivery/git.ts).
+- [SQLite schema](workflow/storage/schema.sql), [Markdown view](workflow/view/render.ts).
+- [OpenCode session bridge and optional plugin](workflow/opencode/), [CLI](workflow/cli.ts).
+
+Before relying on unattended integration, exercise a disposable objective with the actual providers,
+permissions, checks and project hooks. Verify peers can exchange messages across the worktree, survive
+a restart, and receive only their own instructions. Test a blocked question, recovery after interruption,
+a failed check and competing changes. Keep real projects out of the trial until these checks pass.

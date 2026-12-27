@@ -1,4 +1,10 @@
 /*
 !/.gitignore
 !/AGENTS.md
+!/README.md
+!/workflow/
+!/agents/
 !/.workflow/
+/.workflow/skills/
+/.workflow/local.json
+!/wf

@@ -1,0 +1,1 @@
+Check your assignment against the current checkout and the peer's last messages. Resume interrupted work without repeating completed effects. If waiting for your peer, check in directly. If a genuine obstacle prevents progress, report it using the current assignment instructions.
