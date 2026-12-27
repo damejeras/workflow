@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ ${1-} == --help || ${1-} == -h ]]; then
+    echo 'Usage: ./bin/test
+Run isolated workspace, Git, upgrade and Bun tests. See config/README.md for the optional OpenCode probe.'
+    exit 0
+fi
+if (( $# )); then echo 'See ./bin/test --help' >&2; exit 1; fi
+
+cd -P -- "$(dirname -- "$0")/.."
+workspace=$PWD
+tmp=$(mktemp -d "$workspace/.test-XXXXXXXX")
+trap 'rm -r -- "$tmp"' EXIT
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.org
+export GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.org
+
+# A short path keeps fixture sockets within the Unix address limit.
+exec 9< "$tmp"
+export TMPDIR="$tmp" WF_TEST_TMP="/proc/$$/fd/9"
+export XDG_STATE_HOME="$WF_TEST_TMP/state" OPENCODE_SESSION_ID=ses_test
+for command in bin/{wf,setup,test}; do
+    "$command" --help | grep -F 'Usage:'
+done
+bash src/tests/workspace "$tmp"
+bun test ./src
+echo 'Workflow checks passed.'

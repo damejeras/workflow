@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+tmp=$1
+git init -qb main "$tmp/source"
+cp -R bin src .gitignore "$tmp/source/"
+for dir in .github config objectives templates; do
+    mkdir "$tmp/source/$dir"
+    cp "$dir/README.md" "$tmp/source/$dir/"
+done
+cd "$tmp/source"
+git add .
+git commit -qm initial
+git clone -q . "$tmp/user's workspace"
+cd "$tmp/user's workspace"
+
+if ./bin/setup 2>"$tmp/help"; then exit 1; fi
+grep -Fq 'git init worktrees/main' "$tmp/help"
+grep -Fq 'git clone <url> worktrees/main' "$tmp/help"
+grep -Fq './bin/setup' "$tmp/help"
+test ! -e worktrees
+git init -qb main worktrees/main
+project=worktrees/main
+mkdir "$project/hooks"
+printf '#!/bin/sh\necho ran >> .git-hook-log\n' > "$project/hooks/post-checkout"
+chmod +x "$project/hooks/post-checkout"
+git -C "$project" config core.hooksPath hooks
+echo /.git-hook-log > "$project/.gitignore"
+echo project > "$project/README.md"
+echo original > "$project/AGENTS.md"
+ln -s ../../outside "$project/link"
+echo safe > outside
+git -C "$project" add -A
+git -C "$project" commit -qm initial
+git -C "$project" config hook.workflow-templates.command custom
+if ./bin/setup 2>"$tmp/error"; then exit 1; fi
+test "$(git -C "$project" config hook.workflow-templates.command)" = custom
+git -C "$project" config --unset hook.workflow-templates.command
+./bin/setup
+test -f opencode.json
+test -f src/opencode/server.ts
+bun -e 'if (!require("./opencode.json").plugins.includes("./src/opencode")) process.exit(1)'
+mv templates "$tmp/templates"
+git -C "$project" worktree add -q ../absent
+grep -qx original worktrees/absent/AGENTS.md
+
+mkdir templates
+git -C "$project" worktree add -q ../empty
+grep -qx original worktrees/empty/AGENTS.md
+
+mv "$tmp/templates/README.md" templates/
+mkdir -p templates/{.agents/skills,.git,link}
+mkdir templates/docs
+echo nested > templates/docs/README.md
+echo local > templates/AGENTS.md
+echo skill > templates/.agents/skills/sample
+echo bad > templates/.git/config
+echo bad > templates/link/file
+ln -s ../outside templates/source-link
+cp "$project/.git/info/exclude" "$tmp/exclude"
+./bin/setup
+git -C "$project" worktree add -q ../one
+grep -qx project worktrees/one/README.md
+grep -qx nested worktrees/one/docs/README.md
+test -f worktrees/one/.git-hook-log
+grep -qx original "$project/AGENTS.md"
+test ! -e "$project/.agents"
+grep -qx local worktrees/one/AGENTS.md
+test -L worktrees/one/link
+test ! -e worktrees/one/source-link
+grep -qx safe outside
+cmp "$project/.git/info/exclude" "$tmp/exclude"
+git -C worktrees/one status --porcelain -uall > "$tmp/status"
+grep -Fxq ' M AGENTS.md' "$tmp/status"
+grep -Fxq '?? .agents/skills/sample' "$tmp/status"
+
+echo updated > templates/AGENTS.md
+./bin/setup
+git -C worktrees/one switch -qc another
+grep -qx local worktrees/one/AGENTS.md
+git -C worktrees/one worktree add -q ../two
+grep -qx updated worktrees/two/AGENTS.md
+grep -qx skill worktrees/two/.agents/skills/sample
+git -C worktrees/two add -A
+git -C worktrees/two commit -qm 'adopt templates'
+echo '{"check":["true"]}' > config/workflow.json
+echo local > config/skills/sample
+echo 'export default {}' > config/hooks.ts
+echo generated > objectives/queued/ignored.md
+git add -A
+test -z "$(git status --porcelain)"
+git ls-files '*/README.md' > "$tmp/guides"
+printf '%s\n' {.github,config,objectives,templates}/README.md | diff - "$tmp/guides"
+bun -e '
+  import { existsSync, readFileSync } from "node:fs"
+  import { dirname, join } from "node:path"
+  for (const file of process.argv.slice(1)) {
+    const text = readFileSync(file, "utf8")
+    for (const [, path] of text.matchAll(/\]\(([^)#]+)[^)]*\)/g))
+      if (!existsSync(join(dirname(file), path))) throw new Error(`${file}: ${path}`)
+  }
+' {.github,config,objectives,templates}/README.md
+trap './bin/wf stop' EXIT
+./bin/wf status > "$tmp/first"
+cmp objectives/README.md "$tmp/source/objectives/README.md"
+for guide in {.github,config,objectives,templates}/README.md; do echo edit >> "$guide"; done
+git commit -qam guides
+./bin/wf status > "$tmp/next"
+bun -e '
+  const [a,b] = await Promise.all(process.argv.slice(1).map(path => Bun.file(path).json()))
+  if (!a.update.running || a.update.running !== b.update.available ||
+      a.pid !== b.pid || b.viewError || b.update.pending) throw new Error("Unexpected guide update")
+' "$tmp/first" "$tmp/next"
+./bin/wf stop
+trap - EXIT
+
+# Reproduce the old stopped workspace, including the pin in its private state.
+git clone -q "$tmp/source" "$tmp/upgrade"
+cd "$tmp/upgrade"
+git init -qb main worktrees/main
+echo original > worktrees/main/file
+git -C worktrees/main add file
+git -C worktrees/main commit -qm base
+mkdir -p .workflow/skills
+echo '{"check":["true"],"pollSeconds":40}' > .workflow/local.json
+echo local > .workflow/skills/sample
+echo 'import { defineHooks } from "./workflow/hooks"
+export default defineHooks({integrated() {}})' > hooks.ts
+echo '{"plugins":["./workflow/opencode","./custom"],"model":"a/b"}' > opencode.json
+echo template > templates/file
+git -C worktrees/main config hook.workflow-templates.command "$(git rev-parse --sq-quote "$PWD/.workflow/hooks/post-checkout")"
+git -C worktrees/main config hook.workflow-templates.event post-checkout
+key=$(printf %s "$PWD" | sha256sum)
+state=$XDG_STATE_HOME/workflow/${key:0:20}
+mkdir -p "$state/old/workflow/daemon"
+echo 'process.exit(1)' > "$state/old/workflow/cli.ts"
+cp "$state/old/workflow/cli.ts" "$state/old/workflow/daemon/supervise.ts"
+ln -s old "$state/current"
+touch "$state/stopped"
+bun -e '
+  import { Store } from "./src/storage/store"
+  const store = new Store(process.argv[1])
+  store.db.run("INSERT INTO release_hold VALUES (1, ?, ?)", ["hold_old", "prior"])
+  store.db.close()
+' "$state/workflow.sqlite"
+
+cp opencode.json "$tmp/saved"
+if ./bin/setup 2>"$tmp/error"; then exit 1; fi
+grep -Fq './workflow/opencode' "$tmp/error"
+cmp opencode.json "$tmp/saved"
+echo '{"plugins":["./custom"]}' > opencode.json
+./bin/setup 2>"$tmp/warnings"
+grep -Fq 'config/hooks.ts' "$tmp/warnings"
+grep -Fq 'config/workflow.json' "$tmp/warnings"
+grep -Fxq '{"plugins":["./custom"]}' opencode.json
+cp .workflow/local.json config/workflow.json
+cp -R .workflow/skills config/
+sed 's|\./workflow/hooks|../src/hooks|' hooks.ts > config/hooks.ts
+sed 's|\./workflow/opencode|./src/opencode|' "$tmp/saved" > opencode.json
+cp opencode.json "$tmp/expected"
+./bin/setup
+cmp opencode.json "$tmp/expected"
+cmp .workflow/local.json config/workflow.json
+cmp .workflow/skills/sample config/skills/sample
+bun -e 'import hooks from "./config/hooks"; hooks.integrated()'
+git -C worktrees/main worktree add -q ../new
+grep -qx template worktrees/new/file
+grep -qx original worktrees/main/file
+trap './bin/wf stop' EXIT
+./bin/wf start
+./bin/wf list | grep -F '"hold_old"'
+test -f "$state/current/src/cli.ts"
+git add -A
+test -z "$(git status --porcelain)"

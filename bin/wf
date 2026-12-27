@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -eu
+root=$(cd -P -- "$(dirname -- "$0")/.." && pwd)
+key=$(printf %s "$root" | sha256sum)
+current=${XDG_STATE_HOME:-$HOME/.local/state}/workflow/${key:0:20}/current
+if [[ -f "$current/src/cli.ts" ]]; then
+    exec bun "$current/src/cli.ts" "$@"
+fi
+exec bun "$root/src/cli.ts" "$@"
