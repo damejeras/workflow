@@ -20,16 +20,19 @@ function replace(path: string, rejected?: string) {
 
 async function supervise() {
   const previous = !process.argv[3] && existsSync(active) ? realpathSync(active) : undefined
+  // Only the launch represents CLI contact. Crash retries stay pinned.
+  let contact = process.argv[4] ?? ""
   let failures = 0
   let delay = 250
   let quitting = false
   while (!stopped() && !quitting) {
     const started = performance.now()
-    const child = Bun.spawn([...daemon, process.argv[3] ?? ""], {
+    const child = Bun.spawn([...daemon, process.argv[3] ?? "", contact], {
       stdin: "ignore",
       stdout: "inherit",
       stderr: "inherit",
     })
+    contact = ""
     const stop = () => {
       quitting = true
       child.kill("SIGTERM")

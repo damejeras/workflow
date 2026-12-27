@@ -3,14 +3,14 @@ import { expect, test } from "bun:test"
 import { digest } from "../objectives/evaluate"
 import { Store } from "../storage/store"
 import { gitProject } from "../delivery/git"
-import { appendFileSync, existsSync, readFileSync, unlinkSync, mkdirSync, cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { appendFileSync, realpathSync, existsSync, readFileSync, unlinkSync, mkdirSync, cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 function workspace() {
   const root = mkdtempSync(join(tmpdir(), "wf-"))
   const source = join(import.meta.dir, "../..")
-  const env = { ...process.env, OPENCODE_SESSION_ID: "ses_caller", XDG_STATE_HOME: join(root, "state") }
+  const env = { ...process.env, PATH: process.env.PATH, OPENCODE_SESSION_ID: "ses_caller", XDG_STATE_HOME: join(root, "state") }
   for (const name of [
     "wf",
     "workflow",
@@ -196,10 +196,13 @@ esac
     const initial = status()
     appendFileSync(join(root, "workflow/daemon/supervise.ts"), "\n// launcher update\n")
     install()
-    await until(() => status().update.pending === "draining")
-    expect(status().pid).toBe(initial.pid)
-    expect(run("./wf", "list").stderr.toString()).toContain("draining")
+    const list = Bun.spawn(["./wf", "list"], { cwd: root, env, stdout: "pipe" })
+    const draining = status()
+    expect(draining.update.pending).toBe("draining")
+    expect(draining.pid).toBe(initial.pid)
     gate.resolve()
+    expect(await list.exited).toBe(0)
+    expect(JSON.parse(await list.stdout.text()).accounts).toHaveLength(1)
     await until(() => readFileSync(initial.log, "utf8").match(/Workflow daemon ready/g)?.length === 3)
     const after = status()
     expect(after.pid).not.toBe(initial.pid)
@@ -276,6 +279,109 @@ test("only clean, committed, compatible workspace versions replace the running p
     rmSync(root, { recursive: true, force: true })
   }
 }, 30000)
+
+test("idle changes wait for contact; one list and concurrent commands reach the new service", async () => {
+  const { root, env, run, commit, status, state } = workspace()
+  const trace = join(root, "discovery")
+  const service = join(root, "workflow/daemon/service.ts")
+  try {
+    writeFileSync(join(root, "git"), `#!/bin/sh
+case " $* " in
+  *" ls-tree "*|*" status "*) echo "$*" >> discovery;;
+esac
+exec "${Bun.which("git")}" "$@"
+`, { mode: 0o700 })
+    env.PATH = `${root}:${env.PATH}`
+    commit()
+    const before = status()
+    const starts = () => readFileSync(before.log, "utf8").match(/Workflow daemon ready/g)?.length
+    expect(readFileSync(trace, "utf8")).toContain("ls-tree")
+    appendFileSync(service, `
+      const handle = Service.prototype.handle
+      Service.prototype.handle = async function(command) {
+        return { ...await handle.call(this, command), servedBy: process.pid }
+      }
+    `)
+    commit()
+    writeFileSync(trace, "")
+    const probe = await fetch("http://localhost/", { unix: join(state, "daemon.sock") })
+    expect(probe.status).toBe(204)
+    const deadline = performance.now() + 2500
+    while (performance.now() < deadline && !readFileSync(trace, "utf8")) await Bun.sleep(100)
+    expect(run("./wf", "help").exitCode).toBe(0)
+    expect(readFileSync(trace, "utf8")).toBe("")
+    expect(starts()).toBe(1)
+    const list = JSON.parse(run("./wf", "list").stdout.toString())
+    expect(list.objectives).toEqual([])
+    expect(list.servedBy).not.toBe(before.pid)
+    expect(list.servedBy).toBe(status().pid)
+
+    const db = new Database(join(state, "workflow.sqlite"))
+    db.run("INSERT INTO orchestrators(session) VALUES ('ses_caller')")
+    db.close()
+    appendFileSync(service, "\n// next version\n")
+    commit()
+    const commands = [
+      ["hold", "--reason", "trial", "--file", "-", "--request", "once"],
+      ["list"], ["status"], ["list"], ["list"],
+    ]
+    const results = await Promise.all(commands.map(async args => {
+      const client = Bun.spawn(["./wf", ...args], {
+        cwd: root, env, stdin: Buffer.from("trial input"), stdout: "pipe",
+      })
+      expect(await client.exited).toBe(0)
+      return JSON.parse(await client.stdout.text())
+    }))
+    const after = status()
+    expect(after.pid).not.toBe(list.servedBy)
+    expect(results.map(r => r.servedBy)).toEqual(commands.map(() => after.pid))
+    expect(results[0].reference).toBe(after.hold.reference)
+    expect(results[0].replay).toBeUndefined()
+    writeFileSync(join(root, "input"), "trial input")
+    const retry = run("./wf", "hold", "--reason", "trial", "--file", "input", "--request", "once")
+    expect(JSON.parse(retry.stdout.toString()).replay).toBe(true)
+    expect(starts()).toBe(3)
+  } finally {
+    run("./wf", "stop")
+    rmSync(root, { recursive: true, force: true })
+  }
+}, 15000)
+
+test("context initiates adoption; start resumes and failed startup rolls back", async () => {
+  const { root, run, commit, status, state } = workspace()
+  const file = join(root, "workflow/daemon/start.ts")
+  const current = () => realpathSync(join(state, "current"))
+  try {
+    commit()
+    const before = status()
+    const first = current()
+    appendFileSync(file, "\n// installed while running\n")
+    commit()
+    process.kill(before.pid, "SIGKILL")
+    await until(() => readFileSync(before.log, "utf8").match(/Workflow daemon ready/g)?.length === 2)
+    expect(current()).toBe(first)
+    expect(run("./wf", "context", "--session", "ses_unknown").exitCode).toBe(0)
+    await until(() => current() !== first)
+    const second = current()
+    appendFileSync(file, "\n// installed before stop\n")
+    commit()
+    expect(run("./wf", "stop").exitCode).toBe(0)
+    expect(run("./wf", "context", "--session", "ses_unknown").exitCode).toBe(0)
+    expect(status().state).toBe("stopped")
+    expect(current()).toBe(second)
+    expect(run("./wf", "start").exitCode).toBe(0)
+    expect(current()).not.toBe(second)
+    const good = current()
+    writeFileSync(file, `if (process.argv[2] !== "validate") process.exit(1)\n` + readFileSync(file, "utf8"))
+    commit()
+    const restored = status()
+    expect(restored.update.failed).toContain("previous version restored")
+    expect(current()).toBe(good)
+  } finally {
+    run("./wf", "stop")
+    rmSync(root, { recursive: true, force: true })
+  }
+}, 15000)
 
 test("unsupported stored formats are refused without changing existing data", () => {
   const { root } = workspace()

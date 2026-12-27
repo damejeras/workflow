@@ -35,6 +35,7 @@ async function run() {
   if (!action || ["help", "--help", "-h"].includes(action)) return console.log(help)
   if (action === "stop" || action === "start") {
     await control(action)
+    if (action === "start") await connect(action)
     const state = action === "stop" ? "stopped" : "running"
     return console.log(JSON.stringify({ workspace: root, state, log }))
   }
@@ -45,7 +46,7 @@ async function run() {
   }
   if (action === "daemon") {
     prepareDirectory()
-    return launch(true)
+    return launch(action)
   }
   const options: Record<string, { type: "string" | "boolean" }> = {}
   for (const key of "session request file title after authorized ref decision basis revision reason evidence shown round commit satisfied base account question recommendation".split(
@@ -64,7 +65,7 @@ async function run() {
     args.contract = args.file === "-" ? await Bun.stdin.text() : readFileSync(args.file, "utf8")
     delete args.file
   }
-  if (!(await connect(action === "context"))) return
+  if (!(await connect(action))) return
   const response = await fetch("http://localhost/", {
     unix: socket,
     method: "POST",

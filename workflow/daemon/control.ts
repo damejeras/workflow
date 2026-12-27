@@ -25,7 +25,8 @@ export function configure() {
 
 export const daemon = [process.execPath, `${import.meta.dir}/start.ts`]
 
-export async function launch(foreground = false) {
+export async function launch(action: string) {
+  const foreground = action === "daemon"
   const guard = lock("launcher")
   if (guard === undefined) {
     if (foreground) throw new Error("Workspace launcher already running")
@@ -42,7 +43,10 @@ export async function launch(foreground = false) {
       if (current) path = snapshot(current)
     }
     const mode = foreground ? "foreground" : "background"
-    const child = Bun.spawn([process.execPath, `${path}/workflow/daemon/supervise.ts`, mode], {
+    // These callers don't wait to contact the socket after launching.
+    const initial = foreground || action === "context" ? "contact" : ""
+    const supervisor = `${path}/workflow/daemon/supervise.ts`
+    const child = Bun.spawn([process.execPath, supervisor, mode, "", initial], {
       cwd: root,
       env,
       detached: !foreground,
@@ -62,35 +66,44 @@ export async function launch(foreground = false) {
   }
 }
 
-async function reachable() {
-  if (!existsSync(socket)) return false
+// Only retry contact. Once a command has been sent, a lost reply is ambiguous.
+async function contact(context: boolean) {
+  if (!existsSync(socket)) return
   try {
-    const response = await fetch("http://localhost/", {
+    const response = await fetch(context ? "http://localhost/context" : "http://localhost/contact", {
       unix: socket,
-      signal: AbortSignal.timeout(250),
+      signal: AbortSignal.timeout(context ? 250 : 18_000),
     })
     await response.text()
-    return response.status === 204 || response.status === 405
+    return response.status
   } catch {
-    return false
+    // The old socket can disappear before the new daemon is listening.
   }
 }
 
-export async function connect(context: boolean) {
-  if (stopped()) throw new Error(resume)
-  if (await reachable()) return true
+export async function connect(action: string) {
+  const context = action === "context"
   if (context && !existsSync(`${directory}/workflow.sqlite`)) return false
-  prepareDirectory()
-  configure()
-  await launch()
-  if (context) return false
-  const deadline = performance.now() + 10_000
+  const started = performance.now()
+  let draining: number | undefined
+  let launched = false
   do {
     if (stopped()) throw new Error(resume)
-    if (await reachable()) return true
+    const status = await contact(context)
+    if (status === 204 || status === 405) return true
+    if (status === 503) {
+      draining ??= performance.now()
+      if (action === "status" && performance.now() - draining > 1000) return true
+    } else if (!launched) {
+      prepareDirectory()
+      configure()
+      await launch(action)
+      launched = true
+    }
+    if (context) return false
     await Bun.sleep(50)
-  } while (performance.now() < deadline)
-  throw new Error(`Workflow daemon unavailable. See ${log}`)
+  } while (performance.now() - started < 20_000)
+  throw new Error(`Workflow draining or unavailable; retry with identical input and the same request ID. See ${log}`)
 }
 
 export async function control(action: "start" | "stop") {
@@ -101,7 +114,6 @@ export async function control(action: "start" | "stop") {
     if (action === "start") {
       configure()
       if (stopped()) unlinkSync(marker)
-      await connect(false)
       return
     }
     writeFileSync(marker, "", { mode: 0o600 })

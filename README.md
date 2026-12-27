@@ -60,7 +60,11 @@ first use. Listing can wake a coordinator with outstanding work.
 
 ## Automatic workspace updates
 
-Each running workspace checks its own Git HEAD every two seconds, even when idle.
+Daemon commands (including start, status and worker reports) check the workspace's
+Git HEAD before sending the request. A clean, valid update normally takes over
+and serves that same command. OpenCode context calls in initialized workspaces
+also trigger discovery without waiting for adoption. Help and stop skip discovery.
+Idle coordination and crash recovery alone never look for updates.
 Install trusted changes locally as usual. The daemon never fetches or pulls them.
 `./wf status` shows `update.running` and `update.available`: digests of the files and modes
 in `wf`, `workflow/` (except `*.test.ts`) and `agents/`, including the launcher.
@@ -72,7 +76,7 @@ needs one manual stop and start to enable it.
 Staged, unstaged or untracked runtime changes defer adoption (`pending: dirty`).
 When clean, the service checks the candidate launcher, daemon, CLI, configuration
 and storage against a private SQLite copy. During `draining`, status stays available;
-retry rejected commands with their original request IDs. Accepted requests, checks,
+if a long drain prevents delivery, retry with identical input and the original request ID. Accepted requests, checks,
 merges and hooks finish before the launcher rechecks the checkout and replaces itself.
 The new daemon resumes from the same records and sessions. Stop takes precedence.
 Crash recovery and the CLI use the last started runtime copy in the state directory;

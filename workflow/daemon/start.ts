@@ -46,13 +46,18 @@ function serve() {
     async fetch(req, server) {
       server.timeout(req, 0)
       try {
-        if (req.method === "GET") return new Response(null, { status: 204 })
+        if (req.method === "GET") {
+          const path = new URL(req.url).pathname
+          if (path === "/contact") await check()
+          if (path === "/context") void check()
+          return new Response(null, { status: stopping || stopped() ? 503 : 204 })
+        }
         if (req.method !== "POST") return new Response(null, { status: 405 })
         const command = await req.json()
         if (command.action === "status")
           return Response.json({ result: { ...await service.handle(command), update: updates.status() } })
         if (stopping || stopped())
-          return Response.json({ error: "Workflow draining; retry the same request" }, { status: 503 })
+          return Response.json({ error: "Workflow draining; retry with identical input and the same request ID" }, { status: 503 })
         const job = service.handle(command)
         jobs.add(job)
         try {
@@ -93,25 +98,27 @@ function serve() {
   const watch = setInterval(() => {
     if (stopped()) void stop()
   }, 250)
-  let timer: ReturnType<typeof setTimeout>
-  async function check() {
-    try {
-      const next = await updates.check()
-      if (next) return stop(next)
-    } catch (error) {
-      updates.failed = String(error)
+  let checking: Promise<void> | undefined
+  function check() {
+    if (runtime === root || stopping || stopped()) return
+    if (!checking) {
+      checking = updates.check()
+        .then(next => {
+          if (next) void stop(next)
+        })
+        .catch(error => { updates.failed = String(error) })
+        .finally(() => { checking = undefined })
     }
-    if (!stopping) timer = setTimeout(check, 2000)
+    return checking
   }
-  if (runtime !== root) void check()
+  if (process.argv[3] === "contact") void check()
 
   async function stop(next?: string) {
     if (stopping) return
     stopping = true
     clearInterval(interval)
     clearInterval(watch)
-    clearTimeout(timer)
-    await Promise.allSettled(jobs)
+    await Promise.allSettled([...jobs, checking])
     await server.stop()
     store.db.close()
     if (next && !stopped()) {
