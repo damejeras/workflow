@@ -46,7 +46,7 @@ retry stop to confirm completion. Independent OpenCode sessions continue. Retry 
 worker report after start with its original request ID. Restart after changing local settings.
 For foreground operation in an enabled, idle workspace, `./wf daemon` still runs until Ctrl-C;
 another contact can start coordination again. Use stop for a persistent pause.
-Settings in `.workflow/local.json` override [defaults](workflow/config.json).
+Settings in `.workflow/local.json` override [defaults](../workflow/config.json).
 `check` is an argument array run in a clean assignment checkout; supply a script if setup is necessary.
 Check that the command and Git configuration are safe for local automation. No push, tags, remote
 deployment, or automatic release. Integration requires the exact reviewed commit and successful checks.
@@ -144,7 +144,7 @@ authentication against other code running as that user. Forks must register afre
 
 Add `"plugins": ["./workflow/opencode"]` to the workspace `opencode.json`,
 preserving other plugins. Independent root sessions receive
-[orchestration guidance](workflow/opencode/orchestrator.md) on their first
+[orchestration guidance](../workflow/opencode/orchestrator.md) on their first
 prompt, even offline or unattached. Project sessions use their own instructions.
 Only attached roots can receive live workflow status. In an initialized workspace
 the hook may start the daemon without waiting for readiness, so status may
@@ -275,12 +275,12 @@ No hook runs for a no-change result, withdrawal, held or failed attempt,
 manual Git operation, or cleanup. Remove `hooks.ts` to disable future calls.
 ## Where to change things
 
-- [Peer instructions](agents/) are read when preparing new messages. Change them without rebuilding.
-- [Evaluation questions](workflow/objectives/questions.json) are read on evaluation.
-- [Lifecycle](workflow/objectives/), [interventions](workflow/interventions/), [worker reporting](workflow/assignments/).
-- [Daemon decisions](workflow/daemon/reconcile.ts), [local Git safety](workflow/delivery/git.ts).
-- [SQLite schema](workflow/storage/schema.sql), [Markdown view](workflow/view/render.ts).
-- [OpenCode session bridge and optional plugin](workflow/opencode/), [CLI](workflow/cli.ts).
+- [Peer instructions](../agents/) are read when preparing new messages. Change them without rebuilding.
+- [Evaluation questions](../workflow/objectives/questions.json) are read on evaluation.
+- [Lifecycle](../workflow/objectives/), [interventions](../workflow/interventions/), [worker reporting](../workflow/assignments/).
+- [Daemon decisions](../workflow/daemon/reconcile.ts), [local Git safety](../workflow/delivery/git.ts).
+- [SQLite schema](../workflow/storage/schema.sql), [Markdown view](../workflow/view/render.ts).
+- [OpenCode session bridge and optional plugin](../workflow/opencode/), [CLI](../workflow/cli.ts).
 
 Before relying on unattended integration, exercise a disposable objective with the actual providers,
 permissions, checks and project hooks. Verify peers can exchange messages across the worktree, survive
