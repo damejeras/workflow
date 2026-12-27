@@ -58,6 +58,43 @@ the primary repository or delete the state directory while assignments exist. Ne
 in the outer workspace: ignored files include the entire project. The primary branch is pinned on
 first use. Listing can wake a coordinator with outstanding work.
 
+## Project files in new worktrees
+
+Put optional files such as `AGENTS.md` in `templates/` beside `wf`. This directory
+is local and ignored by the outer repository. Setup registers a named Git hook
+alongside project hooks. On a new linked checkout, including `git worktree add`,
+it recursively copies regular files and dotfiles, **replacing even tracked files**.
+Symlinks, `.git` entries and file/directory conflicts are skipped. Missing or empty
+templates are fine. Setup and upgrades leave your templates and `worktrees/main`
+files alone. Switching branches and resuming assignments never refresh copies.
+
+The project controls ignores and staging. Check `git status` before staging.
+Both peers start with the copies present. The hook records paths, modes and
+digests in the worktree's private Git directory so preparation retries and
+no-change cleanup can distinguish unchanged copies from other edits.
+Verification still requires a clean assignment: include intended changes
+in the reviewed commit, restore unwanted tracked edits and move aside or
+remove unwanted new files before reporting. Ignored files follow project rules.
+
+### Migrating an existing workspace
+
+Before updating, save any local edits to root `AGENTS.md` and `.workflow/templates/`
+outside those paths. Keep project files already in main and existing worktrees.
+Select the files you want for future assignments and copy them into `templates/`
+without replacing existing choices. Review old workflow-generated entries in
+`worktrees/main/.git/info/exclude` and remove only those you no longer want.
+Remove stale orchestration copies or imports (including `CLAUDE.md` references),
+old template instruction paths and any parent `worktrees/opencode.json` or
+`assignment.md` workaround after preserving unrelated configuration. Rerun
+`./.workflow/setup` and register the plugin as below. Start fresh sessions to
+avoid instructions retained in old conversations.
+
+Finish existing assignments before updating if practical. Older worktrees lack
+copy records, so no-change cleanup preserves leftover template files and may
+report an error. Check `./wf list`, inspect the affected worktree and move any
+leftover copies you want to keep somewhere safe. Once you have accounted for
+all changes and removed unwanted copies, run `./wf retry-cleanup NAME --request ID`.
+
 ## Automatic workspace updates
 
 Daemon commands (including start, status and worker reports) check the workspace's
@@ -103,12 +140,25 @@ Start OpenCode in the workspace root. At your explicit request, that session reg
 
 `OPENCODE_SESSION_ID` identifies the caller. Mutations take their session identity from the OpenCode environment; only the context hook accepts `--session`.
 The workspace and socket are private to the local user. IDs identify cooperative agents; this is not
-authentication against other code running as that user. Forks must register afresh. For optional
-awareness on model calls, add `"plugins": ["./workflow/opencode"]` to the workspace `opencode.json`,
-preserving other plugins. When the root context callback runs in a workspace with an existing
-workflow database, it can start the daemon without waiting for readiness. The first call may have
-no context. Opening an editor window alone has no effect. Only registered root sessions receive
-context. The hook cannot wake an idle session. `./wf list` and `./wf show 11` work independently of the hook.
+authentication against other code running as that user. Forks must register afresh.
+
+Add `"plugins": ["./workflow/opencode"]` to the workspace `opencode.json`,
+preserving other plugins. Independent root sessions receive
+[orchestration guidance](workflow/opencode/orchestrator.md) on their first
+prompt, even offline or unattached. Project sessions use their own instructions.
+Only attached roots can receive live workflow status. In an initialized workspace
+the hook may start the daemon without waiting for readiness, so status may
+be absent on the first call. Opening an editor window alone has no effect.
+The hook cannot wake an idle session. `./wf list` and `./wf show 11` work independently.
+
+Optional manual check: run `./.workflow/test-context` from the root with OpenCode
+2.6.7, `jq`, `ip`, an available `/mnt` mount point and user namespaces enabled.
+It uses a private home, workspace and network with a local provider that never
+calls tools. It prints each fresh session's raw context index and the first model
+request's `[orchestration, local engineering]` flags. The live raw index shows
+discovered instruction files but omits context-hook additions in this version;
+the provider request confirms those additions. Expect `[true,false]` at root
+and `[false,true]` with only the assignment's `AGENTS.md` in the worktree.
 
 Discuss the outcome before authorizing work. Prepare a Markdown contract outside `objectives/`
 describing the desired condition, why it matters, scope, constraints, owner decisions and observable

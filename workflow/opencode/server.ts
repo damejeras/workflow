@@ -1,4 +1,4 @@
-import { resolve } from "node:path"
+import { join, resolve } from "node:path"
 import { eligibleRoot, type Session } from "./client"
 
 type Context = {
@@ -33,6 +33,8 @@ export async function register(ctx: PluginContext, lookup = context) {
     try {
       const data = await ctx.session.get({ sessionID: event.sessionID })
       if (!eligibleRoot(data, event.sessionID, workspace)) return
+      const guidance = await Bun.file(join(import.meta.dir, "orchestrator.md")).text()
+      event.system.push({ type: "text", text: guidance })
       // Only the daemon knows which exact roots opted in, including after a fork.
       const text = await lookup(event.sessionID)
       if (text) event.system.push({ type: "text", text })

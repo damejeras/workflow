@@ -64,7 +64,7 @@ test("interrupt preserves pending input; active, pending and waiting are indepen
   expect(await service.status(id)).toEqual({ running: false, waiting: true, pending: true, updated: time.updated })
 })
 
-test("context only reaches the registered workspace root; failure leaves the request untouched", async () => {
+test("root guidance survives unattached and offline lookups; only attached roots get status", async () => {
   let session: Session = { id, location, time }
   const service = client(async () => ({ data: session }))
   let lookups = 0
@@ -87,7 +87,8 @@ test("context only reaches the registered workspace root; failure leaves the req
     return system
   }
   expect(await service.root(id, directory)).toBe(true)
-  expect(await run()).toEqual([{ type: "text", text: "notice" }])
+  const guidance = { type: "text", text: expect.stringContaining("# Orchestration") }
+  expect(await run()).toEqual([guidance, { type: "text", text: "notice" }])
   for (const change of [{ parentID: "ses_parent" }, { metadata }, { location: { directory: "/" } }]) {
     session = { id, location, time, ...change }
     expect(await service.root(id, directory)).toBe(false)
@@ -95,7 +96,7 @@ test("context only reaches the registered workspace root; failure leaves the req
   }
   expect(lookups).toBe(1)
   session = { id: "ses_fork", fork: { sessionID: id }, location, time }
-  expect(await run()).toEqual([])
+  expect(await run()).toEqual([guidance])
   session = { id: "ses_error", location, time }
-  expect(await run()).toEqual([])
+  expect(await run()).toEqual([guidance])
 })

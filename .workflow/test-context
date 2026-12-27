@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Run from the repository root. Keep the fixture here but hide all ancestors
+# from OpenCode discovery, and make only the local provider reachable.
+tmp=$(mktemp -d ./.context-XXXXXXXX)
+trap 'rm -rf -- "$tmp"' EXIT
+mkdir "$tmp/ws"
+cp -R workflow agents wf .workflow "$tmp/ws/"
+unshare -Urmn bash -ec '
+  ip link set lo up
+  mount --bind "$1" /mnt
+  cd /mnt
+  exec env -i HOME=/mnt PATH="$PATH" TMPDIR=/mnt OPENAI_API_KEY=unused bash -eu
+' bash "$tmp" <<'CHECK'
+cd ws
+git init -q
+git init -qb main worktrees/main
+echo tracked > worktrees/main/AGENTS.md
+git -C worktrees/main add AGENTS.md
+git -C worktrees/main -c user.name=test -c user.email=test@example.org commit -qm base
+mkdir templates
+echo LOCAL_ENGINEERING > templates/AGENTS.md
+./.workflow/setup
+git -C worktrees/main worktree add -q ../one
+echo '{"plugins":["./workflow/opencode"],"providers":{"openai":{"settings":{"baseURL":"http://127.0.0.1:8081/v1"}}}}' > opencode.json
+
+cat > ../provider.js <<'PROVIDER'
+import { appendFileSync } from "node:fs"
+Bun.serve({ port: 8081, async fetch(req) {
+  if (req.method !== "POST") return new Response(null, { status: 405 })
+  const request = await req.json()
+  if (request.tools?.length) appendFileSync("/mnt/requests", JSON.stringify(request) + "\n")
+  const response = {
+    id: "resp_123", object: "response", created_at: 1700000000, model: "gpt-5.4",
+    status: "completed", output: [], usage: { input_tokens: 10, output_tokens: 1, total_tokens: 11 },
+  }
+  const item = { type: "message", id: "msg_123", role: "assistant", content: [], status: "in_progress" }
+  const events = [
+    { type: "response.created", response },
+    { type: "response.output_item.added", output_index: 0, item },
+    { type: "response.output_text.delta", item_id: item.id, output_index: 0, content_index: 0, delta: "OK" },
+    { type: "response.output_item.done", output_index: 0, item: {
+      ...item, status: "completed", content: [{ type: "output_text", text: "OK", annotations: [] }],
+    }},
+    { type: "response.completed", response },
+  ]
+  return new Response(events.map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(""),
+    { headers: { "Content-Type": "text/event-stream" } })
+}})
+PROVIDER
+bun ../provider.js &
+trap 'kill $!; opencode service stop' EXIT
+opencode --version
+opencode api get /api/info </dev/null >/dev/null
+for dir in "$PWD" "$PWD/worktrees/one"; do
+  : > /mnt/requests
+  (cd "$dir"; opencode run -m openai/gpt-5.4 --format json 'Reply OK without tools' </dev/null > /mnt/run)
+  id=$(jq -ers 'select(all(.type != "tool_use" and .type != "error")) | .[0].sessionID' /mnt/run)
+  opencode api experimental.session.contextRaw --param sessionID="$id" --param includePrompt=true </dev/null > /mnt/raw
+  jq -e '.data.source == "live"' /mnt/raw >/dev/null
+  jq -r '.data | [.source, (.parts[] | select(.slot=="system") | .title)] | @tsv' /mnt/raw
+  jq -ers '.[0] | tostring | [contains("# Orchestration"), contains("LOCAL_ENGINEERING")]' /mnt/requests
+  if [[ $dir == "$PWD" ]]; then
+    ! grep -q 'LOCAL_ENGINEERING\|/AGENTS.md' /mnt/raw || exit 1
+    jq -es '.[0] | tostring | contains("# Orchestration") and (contains("LOCAL_ENGINEERING")|not)' /mnt/requests
+  else
+    jq -e '[.data.parts[] | select(.title | endswith("/AGENTS.md")) | .title] ==
+      ["/mnt/ws/worktrees/one/AGENTS.md"] and (tostring | contains("LOCAL_ENGINEERING"))' /mnt/raw
+    ! grep -q '# Orchestration' /mnt/raw || exit 1
+    jq -es '.[0] | tostring | contains("LOCAL_ENGINEERING") and (contains("# Orchestration")|not)' /mnt/requests
+  fi
+done
+CHECK

@@ -121,8 +121,9 @@ The root repository versions the workflow. The project has its own Git
 history and remotes in `worktrees/main/`. Linked checkouts sit beside it
 under `worktrees/`. Each workspace adopts workflow updates independently.
 
-`./.workflow/setup` fills missing files in the primary checkout and registers
-a Git hook that copies `.workflow/templates/` into new worktrees on first
-checkout. Existing files take precedence. Copies stay local so template
-changes leave work in progress undisturbed. Follow the engineering standard
-in each checkout. Cleaning ignored files at the root can erase working state.
+`./.workflow/setup` registers a Git hook that copies optional project-owned
+`templates/` into new linked worktrees on first checkout. Copies can replace
+tracked files and are subject to ordinary project Git rules. Setup leaves
+the primary checkout and existing assignments alone. Follow the engineering
+standard in each checkout. Cleaning ignored files at the root can erase
+working state.

@@ -109,7 +109,9 @@ export function gitProject(root: string, owner: number | "ignore" = "ignore") {
     }
   }
 
-  async function clean(path: string, branch: string) {
+  type Cleanup = { restore: string[]; remove: string[] }
+
+  async function clean(path: string, branch: string, initial?: "prepare" | Cleanup) {
     const local = (...args: string[]) => git(path, ...args)
     await policy(path)
     const actual = await local("symbolic-ref", "--no-recurse", "HEAD")
@@ -130,12 +132,39 @@ export function gitProject(root: string, owner: number | "ignore" = "ignore") {
     const flags = await local("ls-files", "-v", "-z")
     ensure(!/(?:^|\0)[a-zS] /.test(flags), `${path}: skip-worktree or assume-unchanged set`)
     const changes = await local(
-      "status",
-      "--porcelain",
-      "--untracked-files=all",
-      "--ignore-submodules=none",
+      "status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none",
     )
-    ensure(!changes, `${path}: dirty checkout:\n${changes}`)
+    if (initial) {
+      // Only accept unstaged copies from this checkout, even if templates have since changed.
+      const receipt = join(admin, "workflow-templates")
+      const copies = new Map<string, [number, string]>()
+      if (stat(receipt)?.isFile()) {
+        const { base, files } = JSON.parse(read(receipt))
+        ensure(base === await local("rev-parse", "HEAD"), `Unexpected template base at ${path}`)
+        for (const [file, mode, digest] of files) copies.set(file, [mode, digest])
+      }
+      function unchanged(file: string) {
+        const original = copies.get(file)
+        const copy = join(path, file)
+        return !file.includes("\uFFFD") && original && stat(copy)?.isFile() && realpathSync(copy) === copy &&
+          original[0] === lstatSync(copy).mode &&
+          original[1] === Bun.CryptoHasher.hash("sha256", readFileSync(copy), "hex")
+      }
+      for (const row of changes.split("\0").filter(Boolean)) {
+        ensure(/^( M|\?\?) /.test(row) && unchanged(row.slice(3)), `${path}: dirty checkout:\n${row}`)
+        if (initial !== "prepare") {
+          const list = row.startsWith("??") ? initial.remove : initial.restore
+          list.push(row.slice(3))
+        }
+      }
+      if (initial !== "prepare") {
+        const ignored = await local("ls-files", "--others", "--ignored", "--exclude-standard", "-z")
+        for (const file of ignored.split("\0").filter(Boolean))
+          ensure(unchanged(file), `Preserving ignored file: ${join(path, file)}`)
+      }
+    } else {
+      ensure(!changes, `${path}: dirty checkout:\n${changes}`)
+    }
     return local("rev-parse", "--verify", "HEAD^{commit}")
   }
 
@@ -168,7 +197,7 @@ export function gitProject(root: string, owner: number | "ignore" = "ignore") {
     const receipt = join(common, `objective-worker-${name}.base`)
     const pending = `${receipt}.pending`
 
-    async function tip(preparing = false, reuse = false) {
+    async function tip(mode?: "prepare" | "resume" | Cleanup) {
       ensure(
         realpathSync(path) === path && stat(join(path, ".git"))?.isFile(),
         `Unsafe checkout: ${path}`,
@@ -183,13 +212,13 @@ export function gitProject(root: string, owner: number | "ignore" = "ignore") {
         `Foreign worktree at ${path}`,
       )
       const marker = join(admin, "objective-owner")
-      if (reuse)
+      if (mode === "resume")
         ensure(
           (await git(path, "symbolic-ref", "--no-recurse", "HEAD")) === ref,
           "Expected assigned branch",
         )
-      const head = reuse ? await git(path, "rev-parse", "HEAD") : await clean(path, ref)
-      if (preparing && stat(pending)?.isFile() && !stat(receipt)) {
+      const head = mode === "resume" ? await git(path, "rev-parse", "HEAD") : await clean(path, ref, mode)
+      if (mode === "prepare" && stat(pending)?.isFile() && !stat(receipt)) {
         const base = read(pending)
         ensure(head === base, `Unexpected tip during preparation: ${head}`)
         if (!stat(marker)) writeFileSync(marker, name, { flag: "wx" })
@@ -231,13 +260,13 @@ export function gitProject(root: string, owner: number | "ignore" = "ignore") {
       if (!existing) await mutate("branch", "--no-track", w.branch, base)
       await mutate("worktree", "add", w.path, w.branch)
     }
-    ensure((await w.tip(true)) === base, `${w.path}: expected prepared base ${base}`)
+    ensure((await w.tip("prepare")) === base, `${w.path}: expected prepared base ${base}`)
     return w.path
   }
 
   async function resume(name: string) {
     const w = worker(name)
-    await w.tip(false, true)
+    await w.tip("resume")
     return w.path
   }
 
@@ -313,7 +342,7 @@ export function gitProject(root: string, owner: number | "ignore" = "ignore") {
     // Move the verified directory aside first; its identity survives a partial deletion.
     if (stat(w.path)) {
       ensure(registration && !stat(trash), `Unexpected checkout or discard path for ${w.path}`)
-      ensure((await w.tip(false, true)) === commit, `Preserving unexpected work at ${w.path}`)
+      ensure((await w.tip("resume")) === commit, `Preserving unexpected work at ${w.path}`)
       if (stat(ticket)) unlinkSync(ticket)
       writeFileSync(ticket, `${commit}:${directoryID(w.path)}`, { flag: "wx" })
       renameSync(w.path, trash)
@@ -359,18 +388,11 @@ export function gitProject(root: string, owner: number | "ignore" = "ignore") {
     if (commit !== base) {
       await discard(w, commit)
     } else if (stat(w.path)) {
-      ensure((await w.tip()) === commit, `Preserving unexpected work at ${w.path}`)
-      const ignored = await git(w.path, "ls-files", "--others", "--ignored", "--exclude-standard", "-z")
-      for (const file of ignored.split("\0").filter(Boolean)) {
-        const source = join(workspace, ".workflow/templates", file)
-        const copy = join(w.path, file)
-        ensure(
-          stat(source)?.isFile() &&
-            stat(copy)?.isFile() &&
-            readFileSync(source).equals(readFileSync(copy)),
-          `Preserving ignored file: ${copy}`,
-        )
-      }
+      const copies: Cleanup = { restore: [], remove: [] }
+      ensure((await w.tip(copies)) === commit, `Preserving unexpected work at ${w.path}`)
+      if (copies.restore.length)
+        await git(w.path, ...noHooks, "--literal-pathspecs", "restore", "--worktree", "--", ...copies.restore)
+      for (const file of copies.remove) unlinkSync(join(w.path, file))
       await mutate("worktree", "remove", w.path)
     }
     if (branch) {

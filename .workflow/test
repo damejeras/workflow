@@ -10,7 +10,7 @@ export GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.org
 
 cd "$(dirname "$0")/.."
 git init -qb main "$tmp/source"
-cp -R .workflow AGENTS.md .gitignore "$tmp/source/"
+cp -R .workflow .gitignore "$tmp/source/"
 cd "$tmp/source"
 git add .
 git commit -qm initial
@@ -29,38 +29,49 @@ printf '#!/bin/sh\necho ran >> .git-hook-log\n' > "$project/hooks/post-checkout"
 chmod +x "$project/hooks/post-checkout"
 git -C "$project" config core.hooksPath hooks
 echo /.git-hook-log > "$project/.gitignore"
-./.workflow/setup
-cmp .workflow/templates/AGENTS.md "$project/AGENTS.md"
-echo local > "$project/CLAUDE.md"
-echo ongoing > CURRENT.md
-./.workflow/setup
-grep -qx local "$project/CLAUDE.md"
-grep -qx ongoing CURRENT.md
-git add -A
-test -z "$(git status --porcelain)"
+echo original > "$project/AGENTS.md"
+ln -s ../../outside "$project/link"
+echo safe > outside
 git -C "$project" add -A
 git -C "$project" commit -qm initial
+./.workflow/setup
+git -C "$project" worktree add -q ../absent
+grep -qx original worktrees/absent/AGENTS.md
+mkdir templates
+git -C "$project" worktree add -q ../empty
+grep -qx original worktrees/empty/AGENTS.md
+
+mkdir -p templates/{.agents/skills,.git,link}
+echo local > templates/AGENTS.md
+echo skill > templates/.agents/skills/sample
+echo bad > templates/.git/config
+echo bad > templates/link/file
+ln -s ../outside templates/source-link
+cp "$project/.git/info/exclude" "$tmp/exclude"
+./.workflow/setup
 git -C "$project" worktree add -q ../one
 test -f worktrees/one/.git-hook-log
-cmp .workflow/templates/CLAUDE.md worktrees/one/CLAUDE.md
+grep -qx original "$project/AGENTS.md"
+test ! -e "$project/.agents"
+grep -qx local worktrees/one/AGENTS.md
+test -L worktrees/one/link
+test ! -e worktrees/one/source-link
+grep -qx safe outside
+cmp "$project/.git/info/exclude" "$tmp/exclude"
+git -C worktrees/one status --porcelain -uall > "$tmp/status"
+grep -Fxq ' M AGENTS.md' "$tmp/status"
+grep -Fxq '?? .agents/skills/sample' "$tmp/status"
 
-(
-    cd "$tmp/source"
-    echo updated > .workflow/templates/AGENTS.md
-    mkdir -p .workflow/templates/.agents/skills/sample
-    echo test > .workflow/templates/.agents/skills/sample/SKILL.md
-    git add .
-    git commit -qm update
-)
-git pull -q --ff-only
+echo updated > templates/AGENTS.md
+./.workflow/setup
 git -C worktrees/one switch -qc another
-cmp "$project/AGENTS.md" worktrees/one/AGENTS.md
-test ! -e worktrees/one/.agents
+grep -qx local worktrees/one/AGENTS.md
 git -C worktrees/one worktree add -q ../two
 grep -qx updated worktrees/two/AGENTS.md
-test -f worktrees/two/.agents/skills/sample/SKILL.md
+grep -qx skill worktrees/two/.agents/skills/sample
 git -C worktrees/two add -A
-test -z "$(git -C worktrees/two status --porcelain)"
+git -C worktrees/two commit -qm 'adopt templates'
+git add -A
 test -z "$(git status --porcelain)"
 
 if [[ -d "$workspace/workflow" ]]; then

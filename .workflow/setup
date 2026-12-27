@@ -44,7 +44,6 @@ fi
 git config --local hook.workflow-templates.command "$command"
 git config --local hook.workflow-templates.event post-checkout
 
-"$hook"
 cd "$workspace"
 mkdir -p objectives/{queued,active,blocked} .workflow/skills
 echo 'Workflow installed. Create worktrees from worktrees/main.'

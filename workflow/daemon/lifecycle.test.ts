@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
 import {
-  copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
+  copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
 } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
@@ -120,6 +120,45 @@ async function fixture() {
     },
   }
 }
+
+test("both peers start with visible project templates; verification needs the reviewed tree", async () => {
+  const t = await fixture()
+  const file = "AGENTS.md"
+  writeFileSync(join(t.primary, file), "tracked")
+  git(t.primary, "add", file)
+  git(t.primary, "commit", "-qm", "project instructions")
+  const base = git(t.primary, "rev-parse", "HEAD")
+  const source = join(import.meta.dir, "../../.workflow")
+  cpSync(join(source, "hooks"), join(t.root, ".workflow/hooks"), { recursive: true })
+  copyFileSync(join(source, "setup"), join(t.root, ".workflow/setup"))
+  mkdirSync(join(t.root, "templates"))
+  writeFileSync(join(t.root, "templates", file), "local")
+  writeFileSync(join(t.root, "templates/new"), "new")
+  expect(Bun.spawnSync(["./.workflow/setup"], { cwd: t.root }).exitCode).toBe(0)
+  const ensure = t.sessions.ensure
+  t.sessions.ensure = async input => {
+    expect(readFileSync(join(input.directory, file), "utf8")).toBe("local")
+    expect(readFileSync(join(input.directory, "new"), "utf8")).toBe("new")
+    await ensure(input)
+  }
+  await t.tick()
+  expect(t.messages.size).toBe(2)
+  const name = t.current().name
+  const project = gitProject(t.root)
+  const worker = await project.prepare(name, base)
+  writeFileSync(join(t.root, "templates", file), "later")
+  expect(await project.resume(name)).toBe(worker)
+  expect(readFileSync(join(worker, file), "utf8")).toBe("local")
+  writeFileSync(join(worker, "new"), "mine")
+  await expect(project.prepare(name, base)).rejects.toThrow("dirty")
+  await expect(project.cleanup(name, base)).rejects.toThrow("dirty")
+  git(worker, "add", "new")
+  git(worker, "commit", "-qm", "adopt new")
+  const commit = git(worker, "rev-parse", "HEAD")
+  await expect(project.verify(name, base, commit, ["true"])).rejects.toThrow("dirty")
+  git(worker, "restore", file)
+  await project.verify(name, base, commit, ["git", "diff", "--exit-code", commit])
+})
 
 function recordIntegrations(root: string) {
   const log = join(root, "events")

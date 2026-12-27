@@ -16,7 +16,6 @@ function workspace() {
     "workflow",
     ".workflow/hooks",
     ".workflow/setup",
-    ".workflow/templates",
     "agents",
   ])
     cpSync(join(source, name), join(root, name), { recursive: true })
@@ -221,7 +220,9 @@ esac
       env: { ...env, TRIAL: root, REAL_GIT: Bun.which("git")!, PATH: `${root}:${env.PATH}` },
     })
     expect(await hook.exited).toBe(0)
-    expect(await hook.stdout.text()).toBe("[]\n")
+    expect(JSON.parse(await hook.stdout.text())).toEqual([{
+      type: "text", text: readFileSync(join(root, "workflow/opencode/orchestrator.md"), "utf8"),
+    }])
     const deadline = performance.now() + 10000
     while (!store.accounts().length && !store.get(1)?.intervention && performance.now() < deadline)
       await Bun.sleep(50)
