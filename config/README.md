@@ -16,7 +16,7 @@ From the layout with `wf`, `workflow/` and `.workflow/setup`:
    `config/hooks.ts` and `.workflow/skills/` contents to `config/skills/` where
    present. Compare and merge manually if destinations already exist. Change
    hook imports from `./workflow/hooks` to `../src/hooks`, review other relative
-   paths, and update any old verification command or automation. Leave project
+   paths, and update any old automation. Leave project
    files, existing worktrees and other `templates/` files in place.
 4. In root `opencode.json`, replace `./workflow/opencode` with `./src/opencode`
    in `plugins`. Preserve other entries and settings. Check for other old
@@ -29,21 +29,20 @@ From the layout with `wf`, `workflow/` and `.workflow/setup`:
 
 ## Settings
 
-Create `config/workflow.json` with a check for your project, for example:
-
-```json
-{"check": ["bun", "test"]}
-```
+`config/workflow.json` is optional. Its settings override the [defaults](../src/config.json).
+The daemon ignores any legacy `check` entry. The worker and independent reviewer each
+choose and run checks under the project’s engineering standards. Keep test instructions
+in the project where both can find them.
 
 Keep local skills in `config/skills/<name>/SKILL.md`. To load them from the
 workspace root, add `"skills": ["./config/skills"]` to your local OpenCode
 configuration. Relative skill paths resolve from the active directory.
 Review inherited settings in project sessions. Use `templates/` for copies
 that should travel to new worktrees.
-Settings in `config/workflow.json` override [defaults](../src/config.json).
-`check` is an argument array run in a clean assignment checkout; supply a script if setup is necessary.
-Check that the command and Git configuration are safe for local automation. No push, tags, remote
-deployment, or automatic release. Integration requires the exact reviewed commit and successful checks.
+
+Check that Git configuration is safe for local automation. No push, tags, remote
+deployment, or automatic release. Integration requires a clean checkout and independent
+approval of the exact commit and its message.
 No replay exception. Any rebase requires renewed review. Use a project with an appropriate Git identity.
 
 ## Running the daemon
@@ -52,13 +51,13 @@ No replay exception. Any rebase requires renewed review. Use a project with an a
 Help stays offline. A detached launcher keeps the daemon running when the terminal closes
 and restarts it after a crash, backing off from 250 ms to 8 seconds for repeated failures.
 After a reboot or loss of the launcher, make another contact. There is no boot service.
-`./bin/wf status` shows the daemon PID and log path. Automatic startup and check output go to
+`./bin/wf status` shows the daemon PID and log path. Automatic startup output goes to
 `daemon.log` in the private state directory below. Check this file for repeated failures;
 it is append-only, so move it aside while stopped if needed.
 
 Use `./bin/wf stop` to pause this workspace until `./bin/wf start`, including across restarts.
 These local controls need no session or request ID. Stop records the pause even when offline,
-then waits for in-flight work, including checks and integration hooks, to drain.
+then waits for in-flight work, including integration hooks, to drain.
 If stop confirmation times out, the pause remains;
 retry stop to confirm completion. Independent OpenCode sessions continue. Retry any interrupted
 worker report after start with its original request ID. Restart after changing local settings.
@@ -88,7 +87,7 @@ needs one manual stop and start to enable it.
 Staged, unstaged or untracked runtime changes defer adoption (`pending: dirty`).
 When clean, the service checks the candidate launcher, daemon, CLI, configuration
 and storage against a private SQLite copy. During `draining`, status stays available;
-if a long drain prevents delivery, retry with identical input and the original request ID. Accepted requests, checks,
+if a long drain prevents delivery, retry with identical input and the original request ID. Accepted requests,
 merges and hooks finish before the launcher rechecks the checkout and replaces itself.
 The new daemon resumes from the same records and sessions. Stop takes precedence.
 Crash recovery and the CLI use the last started runtime copy in the state directory;
@@ -219,6 +218,6 @@ manual Git operation, or cleanup. Remove `config/hooks.ts` to disable future cal
 - [OpenCode session bridge and optional plugin](../src/opencode/), [CLI](../src/cli.ts).
 
 Before relying on unattended integration, exercise a disposable objective with the actual providers,
-permissions, checks and project hooks. Verify peers can exchange messages across the worktree, survive
+permissions, project tests and hooks. Verify peers can exchange messages across the worktree, survive
 a restart, and receive only their own instructions. Test a blocked question, recovery after interruption,
-a failed check and competing changes. Keep real projects out of the trial until these checks pass.
+a failing project test and competing changes. Keep real projects out of the trial until these checks pass.

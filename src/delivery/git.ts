@@ -270,7 +270,7 @@ export function gitProject(root: string, owner: number | "ignore" = "ignore") {
     return w.path
   }
 
-  async function candidate(name: string, base: string, commit: string) {
+  async function verify(name: string, base: string, commit: string) {
     fullID(base)
     fullID(commit)
     const w = worker(name)
@@ -282,36 +282,14 @@ export function gitProject(root: string, owner: number | "ignore" = "ignore") {
       parents.length === 1 && parents[0] === `parent ${base}`,
       `Expected exactly one commit on ${base}, found ${parents}`,
     )
-    return w.path
-  }
-
-  async function verify(name: string, base: string, commit: string, check: string[]) {
-    ensure(check[0]?.trim(), "A project verification command is required")
-    async function inspect() {
-      const head = await primary()
-      ensure(head === base, `Primary moved: expected ${base}, found ${head}`)
-      return candidate(name, base, commit)
-    }
-    const cwd = await inspect()
-    const child = Bun.spawn(check, {
-      cwd,
-      env,
-      stdin: "ignore",
-      stdout: "inherit",
-      stderr: "inherit",
-      timeout: 900_000,
-    })
-    const code = await child.exited
-    ensure(code === 0, `${cwd}: required check ${check[0]} failed (${code})`)
-    await inspect()
   }
 
   async function land(name: string, base: string, commit: string) {
-    await candidate(name, base, commit)
+    await verify(name, base, commit)
     const head = await primary()
     if (head === commit) return
     ensure(head === base, `Primary moved: expected ${base}, found ${head}`)
-    // Fence an orphaned fast-forward, without passing the lock to project checks or checkout hooks.
+    // Fence an orphaned fast-forward, without passing the lock to checkout hooks.
     await execute(owner, main, ...noHooks, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", commit)
     ensure((await primary()) === commit, `Inspect incomplete integration of ${commit} at ${main}`)
   }

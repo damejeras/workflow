@@ -106,8 +106,9 @@ a generated read-only view. Do not edit it or keep a parallel backlog.
 ## Delivery
 
 Require independent approval of the exact change and its commit message,
-and passing checks against the current tip. Each change must be independently
-revertible. Let unrelated work progress in parallel.
+and renewed review if the primary advances. The worker and reviewer each
+choose and run checks under the project's engineering standards.
+Each change must be independently revertible. Let unrelated work progress in parallel.
 
 Tell the owner briefly what now works differently, including when no change
 was needed. On the next owner turn acknowledge only accounts already shown

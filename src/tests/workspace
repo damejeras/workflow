@@ -83,7 +83,7 @@ grep -qx updated worktrees/two/AGENTS.md
 grep -qx skill worktrees/two/.agents/skills/sample
 git -C worktrees/two add -A
 git -C worktrees/two commit -qm 'adopt templates'
-echo '{"check":["true"]}' > config/workflow.json
+echo '{}' > config/workflow.json
 echo local > config/skills/sample
 echo 'export default {}' > config/hooks.ts
 echo generated > objectives/queued/ignored.md

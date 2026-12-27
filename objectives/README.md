@@ -47,11 +47,12 @@ backlog. To follow another assignment, use `./bin/wf subscribe 11 --request foll
 Creation and subscription [wake your idle root](../config/README.md#subscription-wakes)
 when work blocks, integrates or is verified as already satisfied.
 
-The worker and reviewer talk directly. The worker reports their conclusion using instructions
-provided with the assignment. The daemon trusts that report of independent approval. Inspect the
+The worker and reviewer talk directly. Each chooses and runs checks under the project's
+engineering standards. Approval covers the exact commit and its message. The worker reports
+their conclusion using the assignment instructions. The daemon trusts that report of independent approval. Inspect the
 reviewer's session if uncertain. No-change fulfilment is checked against the current primary revision.
-Approved changes land locally, one fast-forward at a time. Drift or failed verification sends the
-assignment back to the same pair.
+Approved changes land locally, one fast-forward at a time. If the primary advances, the same pair
+reassesses the change at the new tip.
 
 After the daemon verifies integration and closes the objective, it removes that assignment's
 worktree and local branch. **All files left there are disposable**, including ignored output,

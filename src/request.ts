@@ -43,7 +43,6 @@ export type Config = {
   reviewer: string
   evaluator: string
   jevThreshold: number
-  check: string[]
   pollSeconds: number
   idleSeconds: number
 }

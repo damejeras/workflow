@@ -38,8 +38,7 @@ export class Coordinator {
     readonly paused = () => false,
   ) {}
 
-  // A slow check in one checkout must not stop other pairs. The final target
-  // check, durable landing intent and local merge are serialized separately.
+  // Only the final target check, durable landing intent and merge need serialization.
   async tick() {
     const rows = this.store.list()
     const pending = rows.find((o) => o.phase === "landing")
@@ -203,8 +202,8 @@ export class Coordinator {
     o.dispatch = {
       worker: token("msg_"),
       reviewer: token("msg_"),
-      workerText: brief(o, "worker", this.root, this.config.check),
-      reviewerText: brief(o, "reviewer", this.root, this.config.check),
+      workerText: brief(o, "worker", this.root),
+      reviewerText: brief(o, "reviewer", this.root),
     }
     this.save(o)
     await this.send(o)
@@ -273,7 +272,7 @@ export class Coordinator {
   }
 
   private async verify(o: Objective) {
-    // The owner can revise or withdraw during a slow check. Never let a
+    // The owner can revise or withdraw during assessment. Never let a
     // result for an old assignment overwrite that decision.
     const current = () => {
       const now = this.store.get(o.id)
@@ -302,15 +301,11 @@ export class Coordinator {
       return
     }
     try {
-      await this.git.verify(o.name, a.base, a.commit, this.config.check)
+      await this.git.verify(o.name, a.base, a.commit)
     } catch (error) {
       const latest = await this.git.primary()
       if (current())
-        this.reconcile(
-          o,
-          latest,
-          `Run the required check in this checkout, inspect its diagnostics, and address the cause before resubmitting. Verification failed: ${String(error).slice(0, 800)}`,
-        )
+        this.reconcile(o, latest, `Git verification failed: ${String(error).slice(0, 800)}`)
       return
     }
     if (!current() || this.store.hold() || this.landing || this.sweeping) return

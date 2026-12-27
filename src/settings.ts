@@ -39,14 +39,6 @@ export function settings(): Config {
     throw new Error(`Unknown model family: ${model}. Register it in src/settings.ts first.`)
   }
   if (family(config.worker) === family(config.reviewer)) throw new Error("Use different model families")
-  if (
-    !Array.isArray(config.check) ||
-    !config.check.length ||
-    config.check.some((x) => typeof x !== "string" || !x)
-  )
-    throw new Error(
-      'Set the required verification command as "check": ["program","argument"] in config/workflow.json',
-    )
   for (const n of [config.pollSeconds, config.idleSeconds])
     if (!Number.isInteger(n) || n < 1 || n > 86400) throw new Error("Invalid interval (seconds)")
   return config

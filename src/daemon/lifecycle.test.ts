@@ -48,7 +48,6 @@ async function fixture() {
     reviewer: "b/opus",
     evaluator: "t/j",
     jevThreshold,
-    check: ["git", "diff", "--exit-code"],
     pollSeconds: 10,
     idleSeconds: 10,
   }
@@ -161,9 +160,9 @@ test("both peers start with visible project templates; verification needs the re
   git(worker, "add", "new")
   git(worker, "commit", "-qm", "adopt new")
   const commit = git(worker, "rev-parse", "HEAD")
-  await expect(project.verify(name, base, commit, ["true"])).rejects.toThrow("dirty")
+  await expect(project.verify(name, base, commit)).rejects.toThrow("dirty")
   git(worker, "restore", file)
-  await project.verify(name, base, commit, ["git", "diff", "--exit-code", commit])
+  await project.verify(name, base, commit)
 })
 
 function recordIntegrations(root: string) {
@@ -329,6 +328,7 @@ test("creation is evaluated, idempotent and survives closure without keeping the
   await expect(t.request("report", "1", approved, t.current().reviewer)).rejects.toThrow("unassigned")
   await t.report(approved)
   await t.tick()
+  expect(git(t.primary, "rev-parse", "HEAD")).toBe(t.base)
   t.restart()
   expect(existsSync(path("active"))).toBe(false)
   expect(t.api.engine.store.list()).toHaveLength(0)
@@ -643,7 +643,26 @@ test("simultaneous claimants and different retries cannot rewrite a recorded dec
   expect(t.current().intervention).toBeUndefined()
 })
 
-test("an unsuccessful check returns the change to its pair; only the landed assignment is discarded", async () => {
+test("a legacy check is neither assigned nor run when integrating an approved commit", async () => {
+  const t = await fixture()
+  const marker = join(t.root, "legacy-check-ran")
+  Object.assign(t.api.engine.config, { check: ["sh", "-c", 'touch "$1"; exit 1', "check", marker] })
+  await t.tick()
+  expect(t.messages.size).toBe(2)
+  for (const text of t.messages.values()) expect(text).not.toContain(marker)
+  const path = join(t.root, "worktrees", t.current().name)
+  git(path, "commit", "-qm", "approved", "--allow-empty")
+  const commit = git(path, "rev-parse", "HEAD")
+  const report = { base: t.base, commit, evidence: "tests", account: "done" }
+  await expect(t.report(report)).rejects.toThrow("Independent approval")
+  await t.report({ ...report, approved: "true" })
+  await t.tick()
+  expect(existsSync(marker)).toBe(false)
+  expect(git(t.primary, "rev-parse", "HEAD")).toBe(commit)
+  expect(t.current()).toBeUndefined()
+})
+
+test("a dirty checkout returns the change to its pair; only the landed assignment is discarded", async () => {
   const t = await fixture()
   const events = recordIntegrations(t.root)
   await t.tick()
@@ -652,7 +671,7 @@ test("an unsuccessful check returns the change to its pair; only the landed assi
   git(path, "commit", "-qm", "test", "--allow-empty")
   const commit = git(path, "rev-parse", "HEAD")
   const report = { approved: "true", base: t.base, commit, evidence: "e", account: "changed" }
-  t.api.engine.config.check = ["false"]
+  writeFileSync(join(path, "scratch"), "untracked")
   await t.report(report)
   await t.tick()
   await t.tick()
@@ -660,7 +679,7 @@ test("an unsuccessful check returns the change to its pair; only the landed assi
   expect(t.current().round).not.toBe(o.round)
   expect(t.current().reviewer).toBe(o.reviewer)
   expect(events()).toEqual([])
-  t.api.engine.config.check = ["true"]
+  unlinkSync(join(path, "scratch"))
   await t.report(report)
   await t.tick()
   expect(t.current()).toBeUndefined()

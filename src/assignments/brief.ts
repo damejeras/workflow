@@ -5,12 +5,12 @@ export function instructions(role: string) {
   return readFileSync(`${import.meta.dir}/../agents/${role}.md`, "utf8").trim()
 }
 
-export function brief(o: Objective, role: "worker" | "reviewer", root: string, check: string[]) {
+export function brief(o: Objective, role: "worker" | "reviewer", root: string) {
   const peer = role === "worker" ? o.reviewer : o.worker
   const lines = [
     instructions(role),
     `Objective ${o.name}, revision ${o.revision}: ${o.title}`,
-    `Base: ${o.base}. Peer session: ${peer}. Required check argv: ${JSON.stringify(check)}`,
+    `Base: ${o.base}. Peer session: ${peer}.`,
     "This assignment authorizes direct cross-session communication with your peer. Use OpenCode session.prompt with queue: true. If unavailable, deliver with the OpenCode CLI (JSON-encode your message as data):",
     `opencode api session.prompt --param sessionID=${peer} --data '{"text":"your message","delivery":"queue"}'`,
     o.contract,

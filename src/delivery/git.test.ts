@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { closeSync, openSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { gitProject } from "./git"
 
@@ -54,7 +54,7 @@ test("setup templates, retry across restarts, exact local fast-forward and clean
   expect(await gitProject(root).prepare("one", base)).toBe(worker)
   run(worker, "git", "add", "AGENTS.md")
   const sha = commit(worker, "candidate")
-  await project.verify("one", base, sha, ["git", "diff", "--exit-code", sha, "--", "value"])
+  await project.verify("one", base, sha)
   await project.land("one", base, sha)
   await gitProject(root).land("one", base, sha)
   expect(await project.primary()).toBe(sha)
@@ -119,23 +119,16 @@ case " $* " in *" worktree remove "*) echo interrupted >&2; exit 1;; esac
   expect(run(other, "git", "rev-parse", "HEAD")).toBe(sha)
 })
 
-test("mandatory check runs in worker with literal argv; reject dirty result and changed approval", async () => {
-  const { root, project, base } = await fixture()
+test("landing rejects a dirty checkout, a different tip or an extra commit", async () => {
+  const { project, base } = await fixture()
   const worker = await project.prepare("check", base)
   const sha = commit(worker, "candidate")
-  const owner = openSync(join(root, "daemon.lock"), "w+")
-  try {
-    await gitProject(root, owner).verify("check", base, sha, ["sh", "-c", "test /proc/self/fd/0 -ef /dev/null"])
-  } finally {
-    closeSync(owner)
-  }
-  await expect(project.verify("check", base, sha, [])).rejects.toThrow("required")
-  await expect(project.verify("check", base, sha, ["false"])).rejects.toThrow("failed")
-  await expect(project.verify("check", base, sha, ["touch", "a; b"])).rejects.toThrow("dirty")
-  rmSync(join(worker, "a; b"))
+  writeFileSync(join(worker, "scratch"), "untracked")
+  await expect(project.land("check", base, sha)).rejects.toThrow("dirty")
+  rmSync(join(worker, "scratch"))
   const extra = commit(worker, "extra")
   await expect(project.land("check", base, sha)).rejects.toThrow("expected approved")
-  await expect(project.verify("check", base, extra, ["true"])).rejects.toThrow("exactly one")
+  await expect(project.land("check", base, extra)).rejects.toThrow("exactly one")
   await expect(project.cleanup("check", extra)).rejects.toThrow("is-ancestor")
   expect(await project.primary()).toBe(base)
 })

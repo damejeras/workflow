@@ -17,10 +17,6 @@ function workspace() {
   const run = (...args: string[]) => Bun.spawnSync(args, { cwd: root, env, timeout: 3000 })
   expect(run("git", "init", "-q", "worktrees/main").exitCode).toBe(0)
   mkdirSync(join(root, "config"))
-  writeFileSync(
-    join(root, "config/workflow.json"),
-    JSON.stringify({ check: ["git", "diff", "--exit-code"] }),
-  )
 
   function git(...args: string[]) {
     const cmd = run("git", "-c", "user.name=Test", "-c", "user.email=test@example.org", ...args)
@@ -50,7 +46,7 @@ test("CLI submits the file to Jev despite legacy receipts and replays without mo
     store.db.run("INSERT INTO evaluations VALUES (?,?)", [digest(text), env.OPENCODE_SESSION_ID])
     store.db.close()
     writeFileSync(join(root, "contract"), text)
-    writeFileSync(join(root, "config/workflow.json"), JSON.stringify({ check: ["true"], jevThreshold: 0.9 }))
+    writeFileSync(join(root, "config/workflow.json"), JSON.stringify({ jevThreshold: 0.9 }))
     env.PATH = `${root}:${env.PATH}`
     writeFileSync(join(root, "opencode"), `#!/usr/bin/env bun
       const [, , api, operation, flag, payload] = process.argv

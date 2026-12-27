@@ -1,7 +1,8 @@
 # Objective workflow
 
 Discuss a change with an OpenCode orchestrator, then authorize an independent worker
-and reviewer. The daemon checks their result and integrates locally. Your project
+and reviewer. They choose and run tests under your project’s engineering standards.
+The daemon verifies the approved Git revision and integrates locally. Your project
 has its own Git history in `worktrees/main/`.
 
 **Already installed?** [Upgrade before checking out this version](../config/README.md#upgrade).
@@ -22,7 +23,7 @@ git clone <project-url> worktrees/main   # ordinary checkout with an initial com
 ./bin/wf help
 ```
 
-Set the project check in [config/workflow.json](../config/README.md#settings).
+Review the optional [settings](../config/README.md#settings).
 Run `./bin/wf status` to start coordination. Never run `git clean` in the
 workspace root: ignored files include the entire project.
 

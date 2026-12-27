@@ -71,7 +71,7 @@ for dir in "$PWD" "$PWD/worktrees/one"; do
     deadline=$((SECONDS + 20))
     until capture | grep -q 'Reply OK'; do (( SECONDS < deadline )) || exit 1; done
     capture > /mnt/before
-    echo '{"check":["true"],"pollSeconds":1}' > config/workflow.json
+    echo '{"pollSeconds":1}' > config/workflow.json
     OPENCODE_SESSION_ID=$id ./bin/wf attach --authorized fixture --request probe
     ./bin/wf stop
     export ROOT_ID=$id
