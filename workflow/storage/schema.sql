@@ -1,8 +1,3 @@
-PRAGMA journal_mode = WAL;
-PRAGMA synchronous = FULL;
-PRAGMA foreign_keys = ON;
-PRAGMA busy_timeout = 5000;
-
 CREATE TABLE IF NOT EXISTS objectives (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   body TEXT NOT NULL CHECK (json_valid(body) AND json_extract(body, '$.phase') IS NOT NULL)

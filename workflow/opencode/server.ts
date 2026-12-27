@@ -17,7 +17,7 @@ type PluginContext = {
 const workspace = resolve(import.meta.dir, "../..")
 
 async function context(id: string) {
-  const child = Bun.spawn(["bun", `${workspace}/workflow/cli.ts`, "context", "--session", id], {
+  const child = Bun.spawn([`${workspace}/wf`, "context", "--session", id], {
     cwd: workspace,
     stdout: "pipe",
     stderr: "ignore",

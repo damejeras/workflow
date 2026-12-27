@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs"
 import { parseArgs } from "node:util"
 import { caller, prepareDirectory, root, socket } from "./settings"
-import { connect, control, daemon, log, resume, stopped } from "./daemon/control"
+import { connect, control, launch, log, resume, stopped } from "./daemon/control"
 
 const help = `Usage: ./wf COMMAND [objective] [flags]
 
@@ -45,18 +45,7 @@ async function run() {
   }
   if (action === "daemon") {
     prepareDirectory()
-    const proc = Bun.spawn(daemon, {
-      stdin: "inherit",
-      stdout: "inherit",
-      stderr: "inherit",
-    })
-    for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => proc.kill(sig))
-    const code = await proc.exited
-    if (code)
-      throw new Error(
-        "Daemon could not start or stopped unexpectedly. Check the configuration and ./wf status.",
-      )
-    return
+    return launch(true)
   }
   const options: Record<string, { type: "string" | "boolean" }> = {}
   for (const key of "session request file title after authorized ref decision basis revision reason evidence shown round commit satisfied base account question recommendation".split(

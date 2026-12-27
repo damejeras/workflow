@@ -1,8 +1,9 @@
+import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
 import { digest } from "../objectives/evaluate"
 import { Store } from "../storage/store"
 import { gitProject } from "../delivery/git"
-import { existsSync, readFileSync, mkdirSync, cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, readFileSync, unlinkSync, mkdirSync, cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -26,7 +27,22 @@ function workspace() {
     JSON.stringify({ check: ["git", "diff", "--exit-code"] }),
   )
 
-  return { root, env, run, state: join(env.XDG_STATE_HOME, "workflow", digest(root).slice(0, 20)) }
+  function git(...args: string[]) {
+    const cmd = run("git", "-c", "user.name=Test", "-c", "user.email=test@example.org", ...args)
+    if (cmd.exitCode) throw new Error(cmd.stderr.toString())
+  }
+  function commit() {
+    git("init", "-q")
+    git("add", "wf", "agents", "workflow")
+    git("commit", "-qm", "workflow")
+  }
+  function status() {
+    const result = run("./wf", "status")
+    if (result.exitCode) throw new Error(result.stderr.toString())
+    return JSON.parse(result.stdout.toString())
+  }
+
+  return { root, env, run, git, commit, status, state: join(env.XDG_STATE_HOME, "workflow", digest(root).slice(0, 20)) }
 }
 
 test("the CLI connects to one local writer; a killed daemon can restart", async () => {
@@ -45,8 +61,7 @@ test("the CLI connects to one local writer; a killed daemon can restart", async 
     expect(JSON.parse(run("./wf", "status").stdout.toString()).workspace).toBe(root)
     expect(run("./wf", "context", "--session", "ses_unknown").stdout.toString()).toBe("")
     // Kill the actual daemon, not just its CLI parent.
-    const child = run("ps", "-o", "pid=", "--ppid", String(daemon.pid))
-    const pid = Number(child.stdout.toString().trim())
+    const { pid } = JSON.parse(run("./wf", "status").stdout.toString())
     expect(pid).toBeGreaterThan(1)
     process.kill(pid, "SIGKILL")
     await daemon.exited
@@ -103,7 +118,13 @@ test("concurrent first use detaches one writer without retaining client pipes or
 }, 15000)
 
 test("root context starts recovery; a crash after merge closes once without another caller", async () => {
-  const { root, env, run, state } = workspace()
+  const { root, env, run, state, commit: install, status } = workspace()
+  install()
+  const gate = Promise.withResolvers<void>()
+  const hookServer = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch() {
+    await gate.promise
+    return new Response()
+  } })
   const main = join(root, "worktrees/main")
   function git(cwd: string, ...args: string[]) {
     const result = run("git", "-C", cwd, ...args)
@@ -133,7 +154,11 @@ test("root context starts recovery; a crash after merge closes once without anot
 
     writeFileSync(join(root, "hooks.ts"), `
       import { appendFileSync } from "node:fs"
-      export default { integrated(event) { appendFileSync("events", event.commit + "\\n") } }
+      export default { async integrated(event) {
+        appendFileSync("events", event.commit + "\\n")
+        await fetch("${hookServer.url}")
+        appendFileSync("events", "finished\\n")
+      } }
     `)
 
     // Kill only the disposable daemon, after Git's effect and before its caller can record it.
@@ -141,7 +166,7 @@ test("root context starts recovery; a crash after merge closes once without anot
 case " $* " in
   *" merge --ff-only "*)
     "$REAL_GIT" "$@" || exit 1
-    grep -Fq "$TRIAL/workflow/daemon/start.ts" "/proc/$PPID/cmdline" || exit 2
+    grep -Fq "$TRIAL/state/workflow/" "/proc/$PPID/cmdline" || exit 2
     echo "$PPID" >> "$TRIAL/merges"
     kill -KILL "$PPID";;
   *) exec "$REAL_GIT" "$@";;
@@ -167,14 +192,105 @@ esac
       await Bun.sleep(50)
     expect(store.accounts()).toHaveLength(1)
     expect(store.list()).toEqual([])
+    await until(() => existsSync(join(root, "events")))
+    const initial = status()
+    appendFileSync(join(root, "workflow/daemon/supervise.ts"), "\n// launcher update\n")
+    install()
+    await until(() => status().update.pending === "draining")
+    expect(status().pid).toBe(initial.pid)
+    expect(run("./wf", "list").stderr.toString()).toContain("draining")
+    gate.resolve()
+    await until(() => readFileSync(initial.log, "utf8").match(/Workflow daemon ready/g)?.length === 3)
+    const after = status()
+    expect(after.pid).not.toBe(initial.pid)
+    expect(after.update.running).not.toBe(initial.update.running)
+    const launcher = run("ps", "-o", "ppid=", "-p", String(after.pid)).stdout.toString().trim()
+    expect(readFileSync(`/proc/${launcher}/cmdline`, "utf8")).toContain(after.update.running)
+    expect(store.accounts()).toHaveLength(1)
     expect(run("./wf", "stop").exitCode).toBe(0)
-    expect(readFileSync(join(root, "events"), "utf8")).toBe(commit + "\n")
+    expect(readFileSync(join(root, "events"), "utf8")).toBe(commit + "\nfinished\n")
     expect(git(main, "rev-parse", "HEAD")).toBe(commit)
     expect(readFileSync(join(root, "merges"), "utf8").trim().split("\n")).toHaveLength(1)
     expect(readFileSync(join(state, "daemon.log"), "utf8")).toContain("SIGKILL")
   } finally {
+    gate.resolve()
+    hookServer.stop(true)
     store.db.close()
     run("./wf", "stop")
     rmSync(root, { recursive: true, force: true })
   }
 }, 15000)
+
+async function until(done: () => boolean) {
+  const deadline = performance.now() + 8000
+  while (!done()) {
+    if (performance.now() > deadline) throw new Error("Expected workspace transition")
+    await Bun.sleep(100)
+  }
+}
+
+test("only clean, committed, compatible workspace versions replace the running pair", async () => {
+  const { root, run, git, commit, status, state } = workspace()
+  const file = (name: string) => join(root, "workflow", name)
+  try {
+    commit()
+    const before = status()
+    const original = before.update.running
+    git("-C", "worktrees/main", "commit", "-qm", "project", "--allow-empty")
+    appendFileSync(file("daemon/supervise.ts"), "\n// new launcher\n")
+    git("add", "workflow/daemon/supervise.ts")
+    await until(() => status().update.pending === "dirty")
+    expect(status().update.available).toBe(original)
+    writeFileSync(file("extra.ts"), "untracked")
+    git("commit", "-qm", "launcher")
+    await until(() => status().update.available !== original)
+    expect(status().update.pending).toBe("dirty")
+    expect(status().pid).toBe(before.pid)
+
+    appendFileSync(file("settings.ts"), "\nthrow new Error('broken update')\n")
+    unlinkSync(file("extra.ts"))
+    commit()
+    await until(() => !!status().update.failed)
+    const broken = status()
+    expect(broken.pid).toBe(before.pid)
+    git("restore", "--source=HEAD~", "workflow/settings.ts")
+    appendFileSync(file("storage/schema.sql"), "\nPRAGMA user_version=9;\n")
+    commit()
+    await until(() => {
+      const { update } = status()
+      return update.available !== broken.update.available && !!update.failed
+    })
+    expect(status().pid).toBe(before.pid)
+    expect(JSON.parse(run("./wf", "list").stdout.toString()).objectives).toEqual([])
+
+    process.kill(before.pid, "SIGKILL")
+    await until(() => readFileSync(before.log, "utf8").match(/Workflow daemon ready/g)?.length === 2)
+    expect(status().update.running).toBe(original)
+    expect(run("./wf", "stop").exitCode).toBe(0)
+    git("restore", "--source=HEAD~", "workflow/storage/schema.sql")
+    commit()
+    expect(status().state).toBe("stopped")
+    expect(existsSync(join(state, "stopped"))).toBe(true)
+  } finally {
+    run("./wf", "stop")
+    rmSync(root, { recursive: true, force: true })
+  }
+}, 30000)
+
+test("unsupported stored formats are refused without changing existing data", () => {
+  const { root } = workspace()
+  try {
+    const path = join(root, "future.sqlite")
+    const db = new Database(path)
+    db.exec("CREATE TABLE future(value); INSERT INTO future VALUES(42); PRAGMA user_version=2")
+    expect(() => new Store(path)).toThrow("version")
+    expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 2 })
+    db.exec("PRAGMA user_version=0")
+    expect(() => new Store(path)).toThrow("schema")
+    expect(db.query("SELECT * FROM future").get()).toEqual({ value: 42 })
+    expect(db.query("SELECT name FROM sqlite_schema").all()).toEqual([{ name: "future" }])
+    db.close()
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

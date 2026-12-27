@@ -43,7 +43,7 @@ These local controls need no session or request ID. Stop records the pause even 
 then waits for in-flight work, including checks and integration hooks, to drain.
 If stop confirmation times out, the pause remains;
 retry stop to confirm completion. Independent OpenCode sessions continue. Retry any interrupted
-worker report after start with its original request ID. Restart after changing code or settings.
+worker report after start with its original request ID. Restart after changing local settings.
 For foreground operation in an enabled, idle workspace, `./wf daemon` still runs until Ctrl-C;
 another contact can start coordination again. Use stop for a persistent pause.
 Settings in `.workflow/local.json` override [defaults](workflow/config.json).
@@ -57,6 +57,37 @@ State lives under `${XDG_STATE_HOME:-$HOME/.local/state}/workflow/<workspace-has
 the primary repository or delete the state directory while assignments exist. Never run `git clean`
 in the outer workspace: ignored files include the entire project. The primary branch is pinned on
 first use. Listing can wake a coordinator with outstanding work.
+
+## Automatic workspace updates
+
+Each running workspace checks its own Git HEAD every two seconds, even when idle.
+Install trusted changes locally as usual. The daemon never fetches or pulls them.
+`./wf status` shows `update.running` and `update.available`: digests of the files and modes
+in `wf`, `workflow/` (except `*.test.ts`) and `agents/`, including the launcher.
+Project commits, templates, local settings and your `hooks.ts` are outside that version.
+Start with a clean runtime on first use. A workspace without a root Git repository
+runs local files without automatic updates. A launcher predating this feature
+needs one manual stop and start to enable it.
+
+Staged, unstaged or untracked runtime changes defer adoption (`pending: dirty`).
+When clean, the service checks the candidate launcher, daemon, CLI, configuration
+and storage against a private SQLite copy. During `draining`, status stays available;
+retry rejected commands with their original request IDs. Accepted requests, checks,
+merges and hooks finish before the launcher rechecks the checkout and replaces itself.
+The new daemon resumes from the same records and sessions. Stop takes precedence.
+Crash recovery and the CLI use the last started runtime copy in the state directory;
+keep these copies private and intact. Each distinct version consumes additional disk space.
+
+A validation failure leaves the existing coordinator running. See `update.failed`
+and the daemon log. Fix or revert the committed change; a rejected version isn't
+continually retried. After correcting a local prerequisite, stop and start to retry.
+A candidate that fails to start or crashes three times in quick succession falls back
+to its predecessor. These checks cannot guarantee correct runtime behavior.
+If the installed shell script itself is broken, run `bun STATE/current/workflow/cli.ts status`
+with STATE replaced by the workspace state directory, and restore the script.
+Only SQLite user version 0 with the existing schema is supported. There is no migration.
+On a storage refusal keep the database and WAL together, stop coordination, back up
+the state directory and restore compatible code. Never reset a version marker to force startup.
 
 ## Work with your orchestrator
 

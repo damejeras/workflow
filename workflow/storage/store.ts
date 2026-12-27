@@ -7,7 +7,27 @@ export class Store {
 
   constructor(path: string) {
     this.db = new Database(path, { create: true, strict: true })
-    this.db.exec(readFileSync(`${import.meta.dir}/schema.sql`, "utf8"))
+    const schema = readFileSync(`${import.meta.dir}/schema.sql`, "utf8")
+    const expected = new Database(":memory:")
+    try {
+      expected.exec(schema)
+      const version = (db: Database) =>
+        db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version
+      const shape = (db: Database) =>
+        JSON.stringify(db.query("SELECT type,name,sql FROM sqlite_schema ORDER BY type,name").all())
+      if (version(this.db) !== 0 || version(expected) !== 0)
+        throw new Error("Unsupported workflow state version; expected 0")
+      const actual = shape(this.db)
+      if (actual !== "[]" && actual !== shape(expected))
+        throw new Error("Incompatible workflow state schema")
+      if (actual === "[]") this.db.exec(schema)
+      this.db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000")
+    } catch (error) {
+      this.db.close()
+      throw error
+    } finally {
+      expected.close()
+    }
   }
 
   now() {

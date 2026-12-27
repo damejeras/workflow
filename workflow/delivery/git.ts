@@ -19,7 +19,7 @@ const env = Object.fromEntries(
   ),
 )
 
-async function execute(stdin: number | "ignore", cwd: string, ...args: string[]) {
+export async function execute(stdin: number | "ignore", cwd: string, ...args: string[]) {
   const child = Bun.spawn(
     [
       "git",

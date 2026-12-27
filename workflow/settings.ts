@@ -4,7 +4,9 @@ import { join } from "node:path"
 import { digest } from "./objectives/evaluate"
 import type { Config } from "./request"
 
-export const root = realpathSync(join(import.meta.dir, ".."))
+const runtime = realpathSync(join(import.meta.dir, ".."))
+const workspace = join(runtime, ".workflow-root")
+export const root = existsSync(workspace) ? readFileSync(workspace, "utf8") : runtime
 export const directory = join(
   process.env.XDG_STATE_HOME || join(homedir(), ".local/state"),
   "workflow",
