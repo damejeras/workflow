@@ -112,6 +112,48 @@ Releases are manual. Record failures with `./wf hold --reason TEXT --request ID`
 observe manual failures. Place a hold **before** release to guarantee a pause. After verifying the
 fix or revert, run `./wf clear-hold REFERENCE --evidence TEXT --request ID`.
 
+## After local integration
+
+To opt in, create a regular `hooks.ts` file beside `wf` in the workspace root.
+It is Git-ignored. A symlink is rejected. Files in `worktrees/main` or other
+project checkouts cannot enable the hook. For example, print the change to
+the foreground daemon's stdout:
+
+```ts
+import { defineHooks } from "./workflow/hooks"
+
+export default defineHooks({
+  async integrated(event) {
+    const { id, title, summary } = event.objective
+    console.log(`#${id} ${title}\n${summary}`)
+    console.log(event.primary, event.previous, "→", event.commit)
+  },
+})
+```
+
+`defineHooks` infers the numeric objective ID and string fields. `summary` is
+the worker's owner-facing account. `primary` is the absolute checkout path.
+Use the full assessed base (`previous`) and integrated commit (`commit`) for
+Git operations: another integration may advance the checkout during the hook.
+Treat titles and summaries as data, never shell commands.
+
+After verifying the exact tip and recording closure, the daemon checks for
+the file and starts a separate Bun process in the workspace root. The runner
+reads the snapshot as JSON on stdin and awaits the callback. Only install
+trusted code: it runs with your permissions. This grants no release authority
+and does not gate later integrations. Hooks can overlap.
+
+A failed launch, invalid module, rejected callback, nonzero exit or five-minute
+runner timeout produces `ERROR: integrated hook failed` with objective ID and
+commit on daemon stderr. Runner stderr is suppressed; keep secrets out of
+stdout. Failure leaves integration intact. There are no retries or rollback.
+Normal shutdown drains running hooks. Recovery of a landing interrupted before
+closure invokes the hook when closure succeeds. After closure, restart never
+replays it: a crash can lose delivery or leave external effects uncertain.
+Check those effects before repeating them manually.
+
+No hook runs for a no-change result, withdrawal, held or failed attempt,
+manual Git operation, or cleanup. Remove `hooks.ts` to disable future calls.
 ## Where to change things
 
 - [Peer instructions](agents/) are read when preparing new messages. Change them without rebuilding.

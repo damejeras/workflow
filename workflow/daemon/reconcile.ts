@@ -5,6 +5,7 @@ import { attention, dispatch, token, type Objective } from "../objectives/object
 import type { Store } from "../storage/store"
 import type { Config } from "../request"
 import type { gitProject } from "../delivery/git"
+import { integrated } from "../delivery/integrated"
 
 type SessionStatus = { running: boolean; pending: boolean; waiting: boolean; updated: number }
 export interface Sessions {
@@ -281,28 +282,35 @@ export class Coordinator {
       if (latest !== tip) return this.reconcile(o, latest, "The primary branch advanced.")
       o.phase = "landing"
       this.save(o)
-      await this.land(o)
     } finally {
       this.landing = false
     }
+    return this.land(o)
   }
 
   private async land(o: Objective) {
+    const a = o.assessment!
+    const commit = a.commit!
     this.landing = true
     try {
-      const a = o.assessment!
       const tip = await this.git.primary()
       if (tip === a.base && this.store.hold()) {
         o.phase = "assess"
         return this.save(o)
       }
-      await this.git.land(o.name, a.base, a.commit!)
+      await this.git.land(o.name, a.base, commit)
       this.store.db.transaction(() =>
-        this.store.close(o, `Integrated ${a.commit}. ${a.account}`, a.commit),
+        this.store.close(o, `Integrated ${commit}. ${a.account}`, commit),
       )()
     } finally {
       this.landing = false
     }
+    await integrated(this.root, {
+      objective: { id: o.id, title: o.title, summary: a.account },
+      primary: join(this.root, "worktrees/main"),
+      previous: a.base,
+      commit,
+    })
   }
 
   private async withdraw(o: Objective) {

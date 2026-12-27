@@ -1,5 +1,7 @@
-import { afterEach, expect, test } from "bun:test"
-import { existsSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs"
+import { afterEach, expect, spyOn, test } from "bun:test"
+import {
+  copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync,
+} from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { OpenCodeUnavailable } from "../opencode/client"
@@ -104,8 +106,73 @@ async function fixture() {
   }
 }
 
+function recordIntegrations(root: string) {
+  const log = join(root, "events")
+  mkdirSync(join(root, "workflow"))
+  copyFileSync(join(import.meta.dir, "../hooks.ts"), join(root, "workflow/hooks.ts"))
+  writeFileSync(join(root, "hooks.ts"), `
+    import { appendFileSync } from "node:fs"
+    import { defineHooks } from "./workflow/hooks"
+    export default defineHooks({
+      async integrated(event) {
+        await Promise.resolve()
+        appendFileSync("events", JSON.stringify(event) + "\\n")
+      }
+    })
+  `)
+  return () => existsSync(log)
+    ? readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line))
+    : []
+}
+
+test("a rejected hook leaves integration intact and a project hook cannot opt in", async () => {
+  const t = await fixture()
+  const file = join(t.root, "hooks.ts")
+  writeFileSync(file, `
+    export default {
+      async integrated() {
+        await Bun.write("started", "yes")
+        throw new Error("after await")
+      }
+    }
+  `)
+  const error = spyOn(console, "error").mockImplementation(() => {})
+  try {
+    for (const id of [1, 2]) {
+      if (id === 2) {
+        unlinkSync(file)
+        await t.request("create", "", { ...t.create, request: "second" })
+      }
+      await t.tick()
+      const o = t.api.engine.store.get(id)!
+      const worker = join(t.root, "worktrees", o.name)
+      const marker = join(t.root, "unsafe")
+      writeFileSync(join(worker, "hooks.ts"), `await Bun.write(${JSON.stringify(marker)}, "${id}")`)
+      git(worker, "add", "hooks.ts")
+      git(worker, "commit", "-qm", "project code")
+      const commit = git(worker, "rev-parse", "HEAD")
+      await t.request("report", String(id), {
+        round: o.round, approved: "true", base: o.base!, commit, evidence: "checks", account: "done",
+      }, o.worker)
+      await t.tick()
+      expect(git(t.primary, "rev-parse", "HEAD")).toBe(commit)
+      expect(t.api.engine.store.get(id)).toBeUndefined()
+      expect(existsSync(marker)).toBe(false)
+      if (id === 1) {
+        expect(readFileSync(join(t.root, "started"), "utf8")).toBe("yes")
+        expect(error).toHaveBeenCalledWith("ERROR: integrated hook failed", { objective: id, commit })
+      }
+    }
+    expect(error).toHaveBeenCalledTimes(1)
+    expect(t.api.engine.store.accounts()).toHaveLength(2)
+  } finally {
+    error.mockRestore()
+  }
+})
+
 test("creation is evaluated, idempotent and survives closure without keeping the contract", async () => {
   const t = await fixture()
+  const events = recordIntegrations(t.root)
   await expect(
     t.request("create", "", { ...t.create, request: "second", contract: "other" }),
   ).rejects.toThrow("evaluate")
@@ -141,6 +208,7 @@ test("creation is evaluated, idempotent and survives closure without keeping the
   expect(await t.request("context")).toBe("")
   const next = await t.request("create", "", { ...t.create, request: "second" })
   expect(next.id).toBe(2)
+  expect(events()).toEqual([])
 })
 
 test("ownership survives restart, rejects A→B→A, and a new contract fences old approval", async () => {
@@ -212,6 +280,7 @@ test("a lost prompt acknowledgment and restart reuse both peer and prompt identi
 
 test("release holds survive restart and landing recovers after Git succeeded before closure", async () => {
   const t = await fixture()
+  const events = recordIntegrations(t.root)
   await t.tick()
   const worker = join(t.root, "worktrees", t.current().name)
   writeFileSync(join(worker, "result"), "verified")
@@ -219,7 +288,8 @@ test("release holds survive restart and landing recovers after Git succeeded bef
   git(worker, "commit", "-qm", "Keep one charge")
   const commit = git(worker, "rev-parse", "HEAD")
   const hold = await t.request("hold", "", { reason: "bad release" })
-  await t.report({ approved: "true", base: t.base, commit, evidence: "ran checks", account: "changed" })
+  const summary = "It's \"safe\"\n$(echo data) 🐝 \\"
+  await t.report({ approved: "true", base: t.base, commit, evidence: "ran checks", account: summary })
   t.restart()
   await t.tick()
   expect(git(t.primary, "rev-parse", "HEAD")).toBe(t.base)
@@ -233,6 +303,7 @@ test("release holds survive restart and landing recovers after Git succeeded bef
   }
   await t.tick()
   expect(t.current().phase).toBe("landing")
+  expect(events()).toEqual([])
   t.restart()
   await t.request("resolve", "1", {
     ref: t.current().intervention!.ref,
@@ -248,10 +319,17 @@ test("release holds survive restart and landing recovers after Git succeeded bef
   expect(t.api.engine.store.accounts()).toHaveLength(1)
   await t.tick()
   expect(existsSync(worker)).toBe(false)
+  t.restart()
+  await t.tick()
+  expect(events()).toEqual([{
+    objective: { id: 1, title: t.create.title, summary },
+    primary: t.primary, previous: t.base, commit,
+  }])
 })
 
 test("a moved primary requires the original pair to reassess without losing local commits", async () => {
   const t = await fixture()
+  const events = recordIntegrations(t.root)
   await t.tick()
   const o = t.current()
   const path = join(t.root, "worktrees", o.name)
@@ -269,6 +347,7 @@ test("a moved primary requires the original pair to reassess without losing loca
   await t.tick()
   expect(t.current()).toBeUndefined()
   expect(existsSync(path)).toBe(true)
+  expect(events()).toEqual([])
 })
 
 test("withdrawing a prerequisite cannot silently start a dependent assignment", async () => {
@@ -305,6 +384,7 @@ test("simultaneous claimants and different retries cannot rewrite a recorded dec
 
 test("an unsuccessful check returns the change to its pair; cleanup preserves unexpected files", async () => {
   const t = await fixture()
+  const events = recordIntegrations(t.root)
   await t.tick()
   const o = t.current()
   const path = join(t.root, "worktrees", o.name)
@@ -318,6 +398,7 @@ test("an unsuccessful check returns the change to its pair; cleanup preserves un
   expect(git(t.primary, "rev-parse", "HEAD")).toBe(t.base)
   expect(t.current().round).not.toBe(o.round)
   expect(t.current().reviewer).toBe(o.reviewer)
+  expect(events()).toEqual([])
   t.api.engine.config.check = ["true"]
   await t.report(report)
   await t.tick()
@@ -325,6 +406,7 @@ test("an unsuccessful check returns the change to its pair; cleanup preserves un
   await t.tick()
   expect(readFileSync(join(path, "scratch"), "utf8")).toBe("keep")
   expect((await t.request("list")).cleanup).toHaveLength(1)
+  expect(events()).toHaveLength(1)
 })
 test("owner withdrawal fences a verification result that arrives after cancellation", async () => {
   const t = await fixture()
