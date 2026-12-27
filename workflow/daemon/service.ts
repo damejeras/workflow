@@ -1,3 +1,4 @@
+import { log } from "./control"
 import { mutate } from "../commands"
 import { find, describe, requireText, type Command } from "../request"
 import { digest, evaluate } from "../objectives/evaluate"
@@ -30,7 +31,8 @@ export class Service {
     if (action === "context") return context(store, session)
     if (action === "list") return { ...overview(store), viewError: this.viewError }
     if (action === "show") return describe(find(store, target))
-    if (action === "status") return { workspace: root, viewError: this.viewError, hold: store.hold() }
+    if (action === "status")
+      return { workspace: root, state: "running", pid: process.pid, log, viewError: this.viewError, hold: store.hold() }
     if (!/^ses_[a-zA-Z0-9_-]+$/.test(session)) throw new Error("Run in OpenCode or supply --session")
     if (action === "attach") {
       requireText(args.authorized, "--authorized (owner request to register this root)")

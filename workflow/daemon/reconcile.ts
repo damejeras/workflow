@@ -34,6 +34,7 @@ export class Coordinator {
     readonly config: Config,
     readonly git: ReturnType<typeof gitProject>,
     readonly sessions: Sessions,
+    readonly paused = () => false,
   ) {}
 
   // A slow check in one checkout must not stop other pairs. The final target
@@ -175,7 +176,9 @@ export class Coordinator {
   }
 
   private async send(o: Objective) {
+    if (this.paused()) return
     await this.sessions.send(o.reviewer, o.dispatch!.reviewer, o.dispatch!.reviewerText, false)
+    if (this.paused()) return
     await this.sessions.send(o.worker, o.dispatch!.worker, o.dispatch!.workerText, true)
     o.phase = "working"
     o.dispatch = undefined
@@ -212,6 +215,7 @@ export class Coordinator {
     }
     o.nudge ??= token("msg_")
     this.store.save(o)
+    if (this.paused()) return
     await this.sessions.send(o.worker, o.nudge, instructions("recovery"), true)
     const after = this.store.get(o.id)
     if (after?.phase !== "working" || after.round !== o.round || after.intervention) return
@@ -280,6 +284,7 @@ export class Coordinator {
       const latest = await this.git.primary()
       if (!current()) return
       if (latest !== tip) return this.reconcile(o, latest, "The primary branch advanced.")
+      if (this.paused()) return
       o.phase = "landing"
       this.save(o)
     } finally {
@@ -298,6 +303,7 @@ export class Coordinator {
         o.phase = "assess"
         return this.save(o)
       }
+      if (this.paused()) return
       await this.git.land(o.name, a.base, commit)
       this.store.db.transaction(() =>
         this.store.close(o, `Integrated ${commit}. ${a.account}`, commit),

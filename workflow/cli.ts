@@ -1,10 +1,12 @@
 #!/usr/bin/env bun
 import { readFileSync } from "node:fs"
 import { parseArgs } from "node:util"
-import { caller, directory, prepareDirectory, root, socket } from "./settings"
+import { caller, prepareDirectory, root, socket } from "./settings"
+import { connect, control, daemon, log, resume, stopped } from "./daemon/control"
 
 const help = `Usage: ./wf COMMAND [objective] [flags]
 
+start | stop                        Resume or persistently pause coordination
 daemon                              Start in foreground (one per workspace)
 status | list | show ID             Inspect the workspace
 attach --authorized "basis"         Register the current orchestrator
@@ -24,30 +26,30 @@ hold --reason TEXT | clear-hold REF --evidence TEXT
 retry-cleanup NAME
 report ID --round TOKEN ...         Worker only; follow assignment instructions
 
-For every mutation supply --request ID. Reuse it only for identical retries.
+For every workflow record mutation supply --request ID. Reuse it only for identical retries.
 Mutations use OPENCODE_SESSION_ID. Only the context hook accepts --session.
 Use --file - to read the contract from standard input.`
 
 async function run() {
   const [action, ...argv] = process.argv.slice(2)
   if (!action || ["help", "--help", "-h"].includes(action)) return console.log(help)
+  if (action === "stop" || action === "start") {
+    await control(action)
+    const state = action === "stop" ? "stopped" : "running"
+    return console.log(JSON.stringify({ workspace: root, state, log }))
+  }
+  if (stopped()) {
+    if (action === "status")
+      return console.log(JSON.stringify({ workspace: root, state: "stopped", message: resume, log }))
+    throw new Error(resume)
+  }
   if (action === "daemon") {
     prepareDirectory()
-    const proc = Bun.spawn(
-      [
-        "flock",
-        "--nonblock",
-        "--no-fork",
-        `${directory}/daemon.lock`,
-        process.execPath,
-        `${root}/workflow/daemon/start.ts`,
-      ],
-      {
-        stdin: "inherit",
-        stdout: "inherit",
-        stderr: "inherit",
-      },
-    )
+    const proc = Bun.spawn(daemon, {
+      stdin: "inherit",
+      stdout: "inherit",
+      stderr: "inherit",
+    })
     for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => proc.kill(sig))
     const code = await proc.exited
     if (code)
@@ -73,6 +75,7 @@ async function run() {
     args.contract = args.file === "-" ? await Bun.stdin.text() : readFileSync(args.file, "utf8")
     delete args.file
   }
+  if (!(await connect(action === "context"))) return
   const response = await fetch("http://localhost/", {
     unix: socket,
     method: "POST",
@@ -87,18 +90,7 @@ async function run() {
 
 run().catch((error) => {
   if (process.argv[2] === "context") return
-  if (error.code === "FailedToOpenSocket") {
-    console.error("Cannot reach the workflow daemon. Start ./wf daemon in this workspace.")
-    process.exitCode = 1
-    return
-  }
-  console.error(
-    error.code === "ENOENT" ||
-      error.code === "ECONNREFUSED" ||
-      error.code === "ConnectionRefused" ||
-      error.code === "FailedToOpenSocket"
-      ? `${error.message}. Check the path and ./wf daemon.`
-      : error.message,
-  )
+  console.error(error.message)
+  if (process.argv[2] === "status") console.error(`Workspace: ${root}; daemon log: ${log}`)
   process.exitCode = 1
 })

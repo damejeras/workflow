@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { closeSync, openSync, chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { gitProject } from "./git"
 
@@ -58,9 +58,15 @@ test("setup templates, retry across restarts, exact local fast-forward and clean
 })
 
 test("mandatory check runs in worker with literal argv; reject dirty result and changed approval", async () => {
-  const { project, base } = await fixture()
+  const { root, project, base } = await fixture()
   const worker = await project.prepare("check", base)
   const sha = commit(worker, "candidate")
+  const owner = openSync(join(root, "daemon.lock"), "w+")
+  try {
+    await gitProject(root, owner).verify("check", base, sha, ["sh", "-c", "test /proc/self/fd/0 -ef /dev/null"])
+  } finally {
+    closeSync(owner)
+  }
   await expect(project.verify("check", base, sha, [])).rejects.toThrow("required")
   await expect(project.verify("check", base, sha, ["false"])).rejects.toThrow("failed")
   await expect(project.verify("check", base, sha, ["touch", "a; b"])).rejects.toThrow("dirty")

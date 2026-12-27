@@ -27,11 +27,26 @@ Choose the project's required verification command. For example, for a Bun proje
 
 ```sh
 printf '%s\n' '{"check":["bun","test"]}' > .workflow/local.json
-./wf daemon
+./wf status
 ```
 
-The foreground daemon owns this workspace until stopped (Ctrl-C). Restart it after changing code or
-configuration. Settings in `.workflow/local.json` override [defaults](workflow/config.json).
+`./wf status`, `./wf list` and other daemon commands start coordination on demand.
+Help stays offline. A detached launcher keeps the daemon running when the terminal closes
+and restarts it after a crash, backing off from 250 ms to 8 seconds for repeated failures.
+After a reboot or loss of the launcher, make another contact. There is no boot service.
+`./wf status` shows the daemon PID and log path. Automatic startup and check output go to
+`daemon.log` in the private state directory below. Check this file for repeated failures;
+it is append-only, so move it aside while stopped if needed.
+
+Use `./wf stop` to pause this workspace until `./wf start`, including across restarts.
+These local controls need no session or request ID. Stop records the pause even when offline,
+then waits for in-flight work, including checks and integration hooks, to drain.
+If stop confirmation times out, the pause remains;
+retry stop to confirm completion. Independent OpenCode sessions continue. Retry any interrupted
+worker report after start with its original request ID. Restart after changing code or settings.
+For foreground operation in an enabled, idle workspace, `./wf daemon` still runs until Ctrl-C;
+another contact can start coordination again. Use stop for a persistent pause.
+Settings in `.workflow/local.json` override [defaults](workflow/config.json).
 `check` is an argument array run in a clean assignment checkout; supply a script if setup is necessary.
 Check that the command and Git configuration are safe for local automation. No push, tags, remote
 deployment, or automatic release. Integration requires the exact reviewed commit and successful checks.
@@ -41,7 +56,7 @@ Keep the same workspace path, operating system user, OpenCode service, `XDG_STAT
 State lives under `${XDG_STATE_HOME:-$HOME/.local/state}/workflow/<workspace-hash>/`. Do not replace
 the primary repository or delete the state directory while assignments exist. Never run `git clean`
 in the outer workspace: ignored files include the entire project. The primary branch is pinned on
-first use. Use `./wf status` and `./wf list` from another terminal. No model is called by listing.
+first use. Listing can wake a coordinator with outstanding work.
 
 ## Work with your orchestrator
 
@@ -55,8 +70,10 @@ Start OpenCode in the workspace root. At your explicit request, that session reg
 The workspace and socket are private to the local user. IDs identify cooperative agents; this is not
 authentication against other code running as that user. Forks must register afresh. For optional
 awareness on model calls, add `"plugins": ["./workflow/opencode"]` to the workspace `opencode.json`,
-preserving other plugins. Only registered root sessions receive context. The hook cannot wake an idle
-session. `./wf list` and `./wf show 11` work independently of the hook.
+preserving other plugins. When the root context callback runs in a workspace with an existing
+workflow database, it can start the daemon without waiting for readiness. The first call may have
+no context. Opening an editor window alone has no effect. Only registered root sessions receive
+context. The hook cannot wake an idle session. `./wf list` and `./wf show 11` work independently of the hook.
 
 Discuss the outcome before authorizing work. Prepare a Markdown contract outside `objectives/`
 describing the desired condition, why it matters, scope, constraints, owner decisions and observable
@@ -116,8 +133,9 @@ fix or revert, run `./wf clear-hold REFERENCE --evidence TEXT --request ID`.
 
 To opt in, create a regular `hooks.ts` file beside `wf` in the workspace root.
 It is Git-ignored. A symlink is rejected. Files in `worktrees/main` or other
-project checkouts cannot enable the hook. For example, print the change to
-the foreground daemon's stdout:
+project checkouts cannot enable the hook. This example prints the change to the
+terminal for `./wf daemon` or to `daemon.log` for automatic startup. Use
+`./wf status` to find the log:
 
 ```ts
 import { defineHooks } from "./workflow/hooks"
@@ -145,8 +163,8 @@ and does not gate later integrations. Hooks can overlap.
 
 A failed launch, invalid module, rejected callback, nonzero exit or five-minute
 runner timeout produces `ERROR: integrated hook failed` with objective ID and
-commit on daemon stderr. Runner stderr is suppressed; keep secrets out of
-stdout. Failure leaves integration intact. There are no retries or rollback.
+commit on daemon stderr (`daemon.log` for automatic startup). Runner stderr
+is suppressed; keep secrets out of stdout. Failure leaves integration intact. There are no retries or rollback.
 Normal shutdown drains running hooks. Recovery of a landing interrupted before
 closure invokes the hook when closure succeeds. After closure, restart never
 replays it: a crash can lose delivery or leave external effects uncertain.

@@ -4,18 +4,19 @@ import { gitProject } from "../delivery/git"
 import { openCode } from "../opencode/client"
 import { Coordinator } from "./reconcile"
 import { Service } from "./service"
-import { root, settings, directory, socket } from "../settings"
+import { root, directory, socket } from "../settings"
+import { configure, lock, resume, stopped } from "./control"
 
 process.umask(0o077)
-const config = settings()
-if (!existsSync(`${root}/worktrees/main/.git`))
-  throw new Error("Run ./.workflow/setup with a project first")
+const owner = lock("daemon")
+if (owner === undefined) throw new Error("Workspace daemon lock already held")
+if (stopped()) throw new Error(resume)
+const config = configure()
 const store = new Store(`${directory}/workflow.sqlite`)
-const engine = new Coordinator(root, store, config, gitProject(root), openCode)
+const engine = new Coordinator(root, store, config, gitProject(root, owner), openCode, stopped)
 const service = new Service(engine)
 service.publish()
 
-// This entry point runs under the workspace flock held by the CLI.
 if (existsSync(socket)) unlinkSync(socket)
 const server = Bun.serve({
   unix: socket,
@@ -23,7 +24,9 @@ const server = Bun.serve({
   async fetch(req, server) {
     server.timeout(req, 0)
     try {
+      if (req.method === "GET") return new Response(null, { status: 204 })
       if (req.method !== "POST") return new Response(null, { status: 405 })
+      if (stopping || stopped()) throw new Error("Workflow stopping")
       const command = await req.json()
       const result = await service.handle(command)
       return Response.json({ result })
@@ -38,6 +41,7 @@ const server = Bun.serve({
 
 const running = new Set<Promise<void>>()
 function poll() {
+  if (stopped()) return
   const job = engine
     .tick()
     .catch((error) => console.error("ERROR: workflow reconciliation", error))
@@ -47,16 +51,19 @@ function poll() {
     })
   running.add(job)
 }
+let stopping = false
 poll()
 const interval = setInterval(poll, config.pollSeconds * 1000)
 console.log(`Workflow daemon ready: ${root}`)
-let stopping = false
+const watch = setInterval(() => {
+  if (stopped()) void stop()
+}, 250)
 async function stop() {
   if (stopping) return
   stopping = true
   clearInterval(interval)
-  await Promise.allSettled([...running])
-  await server.stop()
+  clearInterval(watch)
+  await Promise.allSettled([...running, server.stop()])
   store.db.close()
 }
 process.on("SIGTERM", stop)

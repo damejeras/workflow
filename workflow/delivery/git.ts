@@ -19,7 +19,7 @@ const env = Object.fromEntries(
   ),
 )
 
-async function git(cwd: string, ...args: string[]) {
+async function execute(stdin: number | "ignore", cwd: string, ...args: string[]) {
   const child = Bun.spawn(
     [
       "git",
@@ -36,7 +36,7 @@ async function git(cwd: string, ...args: string[]) {
       "submodule.recurse=false",
       ...args,
     ],
-    { cwd, env, stdout: "pipe", stderr: "pipe" },
+    { cwd, env, stdin, stdout: "pipe", stderr: "pipe" },
   )
   const [code, out, err] = await Promise.all([
     child.exited,
@@ -47,14 +47,16 @@ async function git(cwd: string, ...args: string[]) {
   return out.replace(/\n$/, "")
 }
 
-export function gitProject(root: string) {
+export function gitProject(root: string, owner: number | "ignore" = "ignore") {
+  const git = (cwd: string, ...args: string[]) => execute("ignore", cwd, ...args)
   const workspace = realpathSync(root)
   const trees = join(workspace, "worktrees")
   const main = join(trees, "main")
   const common = join(main, ".git")
   const target = join(common, "objective-primary")
   const run = (...args: string[]) => git(main, ...args)
-  const mutate = (...args: string[]) => run("-c", "core.hooksPath=/dev/null", ...args)
+  const noHooks = ["-c", "core.hooksPath=/dev/null"]
+  const mutate = (...args: string[]) => run(...noHooks, ...args)
 
   async function policy(path: string) {
     // Named hooks still run with core.hooksPath disabled. Allow only the setup hook.
@@ -260,7 +262,8 @@ export function gitProject(root: string) {
     const head = await primary()
     if (head === commit) return
     ensure(head === base, `Primary moved: expected ${base}, found ${head}`)
-    await mutate("merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", commit)
+    // Fence an orphaned fast-forward, without passing the lock to project checks or checkout hooks.
+    await execute(owner, main, ...noHooks, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", commit)
     ensure((await primary()) === commit, `Inspect incomplete integration of ${commit} at ${main}`)
   }
 
