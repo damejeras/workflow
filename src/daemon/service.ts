@@ -12,7 +12,7 @@ export class Service {
 
   constructor(
     readonly engine: Coordinator,
-    readonly ask?: Parameters<typeof evaluate>[2],
+    readonly ask?: Parameters<typeof evaluate>[3],
   ) {}
 
   publish() {
@@ -57,8 +57,8 @@ export class Service {
     if (action === "evaluate") {
       if (!store.registered(session)) throw new Error("Attach your session first")
       const contract = requireText(args.contract, "--file")
-      const answers = await evaluate(contract, config.evaluator, this.ask)
-      return { digest: digest(contract), answers }
+      const evaluation = await evaluate(contract, config.evaluator, config.jevThreshold, this.ask)
+      return { digest: digest(contract), ...evaluation }
     }
     const change = mutation(store, c, config)
     if (submission) {
@@ -69,8 +69,8 @@ export class Service {
       try {
         if (action === "create")
           await this.engine.git(requireText(args.repository, "--repository")).checkout()
-        const answers = await evaluate(contract, config.evaluator, this.ask)
-        if (args.force !== "true") checkQuality(answers, config.jevThreshold)
+        const evaluation = await evaluate(contract, config.evaluator, config.jevThreshold, this.ask)
+        if (args.force !== "true") checkQuality(evaluation)
       } catch (error) {
         // An identical request may have committed while Jev was running.
         const concurrent = change.replay()

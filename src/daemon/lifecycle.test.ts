@@ -28,7 +28,7 @@ function git(path: string, ...args: string[]) {
   return cmd.stdout.toString().trim()
 }
 
-const passing = () => questions.map(({ name, type }) => ({ name, type, probability: 1 }))
+const passing = () => questions.map(({ name, type }, i) => ({ name, type, probability: i < 3 ? 1 : 0 }))
 async function offline() {
   throw new Error("offline")
 }
@@ -330,18 +330,22 @@ test("inspection grants no approval; creation lists all warnings and force only 
   const args = { ...t.create, contract: "  another contract\n", request: "ordinary" }
   const scores = passing()
   scores[0].probability = 0.69
+  const submissions: string[] = []
   t.jev.ask = async text => {
-    expect(text).toBe(args.contract)
+    submissions.push(text)
     expect(t.api.engine.store.db.inTransaction).toBe(false)
     return scores
   }
   await t.request("evaluate", "", { contract: args.contract })
-  await expect(t.request("create", "", args)).rejects.toThrow(`Q1 (0.69): ${questions[0].instructions}`)
-  scores[18].probability = 0
+  await expect(t.request("create", "", args)).rejects.toThrow(`outcome (P(true)=0.69, need true, uncertain): ${questions[0].instructions}`)
+  expect(submissions).toEqual([args.contract, args.contract])
+  scores[10].probability = 1
   const error = await t.request("create", "", args).catch(e => e.message)
-  for (const fragment of ["0.7", "Q1 (0.69)", "Q19 (0)", questions[18].instructions, "--file", "--force"])
+  for (const fragment of [
+    "0.7", "outcome (P(true)=0.69", "exception (P(true)=1, need false)", questions[10].instructions, "--file", "--force",
+  ])
     expect(error).toContain(fragment)
-  expect(error).not.toContain("Q2 (")
+  expect(error).not.toContain("purpose (")
   expect(t.api.engine.store.list()).toHaveLength(1)
   const forced = { ...args, request: "override", force: "true" }
   await expect(t.request("create", "", forced, "ses_unknown")).rejects.toThrow("Attach")
@@ -384,8 +388,11 @@ test("revision honors the configured minimum and preserves the assignment on rej
   const args = { revision: "1", authorized: "owner", contract: "amended", request: "edit" }
   const scores = passing()
   scores[0].probability = 0.79
-  t.jev.ask = async () => scores
-  await expect(t.request("revise", "1", args)).rejects.toThrow("below 0.8")
+  t.jev.ask = async text => {
+    expect(text).toBe(args.contract)
+    return scores
+  }
+  await expect(t.request("revise", "1", args)).rejects.toThrow("confidence >= 0.8")
   const forced = { ...args, force: "true", request: "forced" }
   await expect(t.request("revise", "1", { ...forced, revision: "2" })).rejects.toThrow("Changed")
   expect(t.current()).toEqual(before)
@@ -394,6 +401,7 @@ test("revision honors the configured minimum and preserves the assignment on rej
   t.jev.ask = offline
   expect((await t.request("revise", "1", forced)).replay).toBe(true)
   scores[0].probability = 0.8
+  scores[3].probability = 0.2
   t.jev.ask = async () => scores.reverse()
   await t.request("revise", "1", { ...args, revision: "2", contract: "at cutoff" })
   expect(t.current().revision).toBe(3)
@@ -466,9 +474,12 @@ test("ownership survives restart, rejects A→B→A, and a new contract fences o
   }
   const before = t.current()
   const scores = passing()
-  scores[2].probability = 0.1
-  t.jev.ask = async () => scores
-  await expect(t.request("resolve", "1", answer, B)).rejects.toThrow("Q3")
+  scores[3].probability = 0.31
+  t.jev.ask = async text => {
+    expect(text).toBe(revised)
+    return scores
+  }
+  await expect(t.request("resolve", "1", answer, B)).rejects.toThrow("context")
   const forced = { ...answer, request: "decision", force: "true" }
   await expect(t.request("resolve", "1", { ...forced, takeover: "false" }, B)).rejects.toThrow("Acquire")
   t.jev.ask = offline

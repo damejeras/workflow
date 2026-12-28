@@ -1,97 +1,57 @@
 [
   {
-    "name": "Q1",
+    "name": "outcome",
     "type": "predicate",
-    "instructions": "Does the objective clearly describe what must be true?"
+    "instructions": "Does the text require a particular resulting behavior, state or deliverable beyond merely performing an activity?"
   },
   {
-    "name": "Q2",
+    "name": "purpose",
     "type": "predicate",
-    "instructions": "Is it clear why this condition matters to the project?"
+    "instructions": "Does the text identify a real use, problem, promise or operating policy served by the required behavior itself? A bare preference, unrelated rationale or purely hypothetical proposal is insufficient."
   },
   {
-    "name": "Q3",
+    "name": "evidence",
     "type": "predicate",
-    "instructions": "Is the objective grounded in an established need or decision?"
+    "instructions": "Does each required result imply an independently observable difference between meeting and violating it? A failure can be inferred from a rule; examples alone only cover what they check. A private intention or implementer's word alone is insufficient."
   },
   {
-    "name": "Q4",
+    "name": "context",
     "type": "predicate",
-    "instructions": "Can the objective be understood without access to the conversation that created it?"
+    "instructions": "Does the text rely on a private discussion or disappearing reference for an acceptance rule, or explicitly prevent checking the current system before work begins?"
   },
   {
-    "name": "Q5",
+    "name": "conflict",
     "type": "predicate",
-    "instructions": "Would two independent agents agree on what successful completion means?"
+    "instructions": "Does the text require incompatible results in the same circumstances, including in just one special case?"
   },
   {
-    "name": "Q6",
+    "name": "unrelated",
     "type": "predicate",
-    "instructions": "Are all terms that materially affect the interpretation sufficiently defined?"
+    "instructions": "Does the text also require work on a separate problem? Reporting, documentation, tests and interfaces for the same behavior belong together."
   },
   {
-    "name": "Q7",
+    "name": "scope",
     "type": "predicate",
-    "instructions": "Does the objective represent one coherent outcome?"
+    "instructions": "Does the text limit coverage to an unspecified subset without a membership rule or named existing source, or leave further work open-ended?"
   },
   {
-    "name": "Q8",
+    "name": "undefined",
     "type": "predicate",
-    "instructions": "Is it clear which circumstances, behaviors or components are covered?"
+    "instructions": "Does the text leave a required behavior or acceptance threshold to taste, using words like suitable, enough or sensible without a deciding rule? Exclude freedom over engineering methods and guidance style."
   },
   {
-    "name": "Q9",
+    "name": "internal",
     "type": "predicate",
-    "instructions": "Can an agent determine where its responsibility ends?"
+    "instructions": "Is a private implementation mandated, or an equivalent solution explicitly forbidden, without a stated operational necessity? Owner preference alone is insufficient. Public interfaces, required compatibility and test procedures are external constraints."
   },
   {
-    "name": "Q10",
+    "name": "circular",
     "type": "predicate",
-    "instructions": "Does the objective avoid prescribing unnecessary implementation details?"
+    "instructions": "Does the text let the implementation define its own correctness or make any result count as success?"
   },
   {
-    "name": "Q11",
+    "name": "exception",
     "type": "predicate",
-    "instructions": "Would an alternative implementation that fully satisfies the intended outcome be acceptable?"
-  },
-  {
-    "name": "Q12",
-    "type": "predicate",
-    "instructions": "Would the objective remain meaningful if the relevant implementation were rewritten?"
-  },
-  {
-    "name": "Q13",
-    "type": "predicate",
-    "instructions": "Can an independent reviewer determine whether the objective is satisfied using observable evidence?"
-  },
-  {
-    "name": "Q14",
-    "type": "predicate",
-    "instructions": "Can the reviewer identify a concrete example of an unsatisfied objective?"
-  },
-  {
-    "name": "Q15",
-    "type": "predicate",
-    "instructions": "Can the reviewer distinguish partial satisfaction from complete satisfaction?"
-  },
-  {
-    "name": "Q16",
-    "type": "predicate",
-    "instructions": "Can the reviewer establish satisfaction without trusting the implementer's claims?"
-  },
-  {
-    "name": "Q17",
-    "type": "predicate",
-    "instructions": "Does the objective exclude trivial solutions that technically satisfy its wording while defeating its purpose?"
-  },
-  {
-    "name": "Q18",
-    "type": "predicate",
-    "instructions": "Can an agent evaluate whether the objective is already satisfied before making any changes?"
-  },
-  {
-    "name": "Q19",
-    "type": "predicate",
-    "instructions": "Does the objective remain intelligible even if the historical observations that motivated it are no longer accurate?"
+    "instructions": "Does a special class get different treatment without any way to identify it other than a label or circular definition? Count even one such exception. Exclude classes defined by a concrete property or existing project list."
   }
 ]
