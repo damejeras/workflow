@@ -90,22 +90,35 @@ and storage against a private SQLite copy. During `draining`, status stays avail
 if a long drain prevents delivery, retry with identical input and the original request ID. Accepted requests,
 merges and hooks finish before the launcher rechecks the checkout and replaces itself.
 The new daemon resumes from the same records and sessions. Stop takes precedence.
-Crash recovery and the CLI use the last started runtime copy in the state directory;
-keep these copies private and intact. Each distinct version consumes additional disk space.
+At takeover the launcher switches the state directory's `current` link before launching
+the validated runtime. The CLI and crash retries follow that link even if startup fails.
+Keep the runtime copies and `retired-*` markers private and intact. Each distinct
+version consumes additional disk space. A replaced digest cannot be activated again;
+install a new corrected version even if you are undoing a change.
 
 A validation failure leaves the existing coordinator running. See `update.failed`
 and the daemon log. Fix or revert the committed change; a rejected version isn't
 continually retried. After correcting a local prerequisite, stop and start to retry.
-A candidate that fails to start or crashes three times in quick succession falls back
-to its predecessor. These checks cannot guarantee correct runtime behavior.
+
+After takeover there is no automatic rollback. If the daemon cannot stay up:
+
+1. Check `daemon.log` for the failing digest and exit reason (foreground: check stderr).
+   Run `./bin/wf stop` and wait for confirmation. Back up the state directory.
+2. Install a clean, committed correction in the same workspace. Run `./bin/wf start`.
+   While stopped, start validates a changed clean runtime on a private database copy
+   before switching versions. Rejection leaves coordination stopped. Dirty edits
+   are ignored and start retries the pinned version.
+3. Check `./bin/wf status` for matching running and available digests and inspect
+   `./bin/wf list`. If the pinned CLI itself fails, use the corrected checkout's
+   `bun src/cli.ts stop` and `bun src/cli.ts start` from the workspace root.
+
 If the installed shell script itself is broken, run `bun STATE/current/src/cli.ts status`
 with STATE replaced by the workspace state directory, and restore the script.
 Only SQLite user version 0 is supported. Startup recognizes the exact
 [pre-event schema](../src/storage/schema.sql) and adds the
 [event table and indexes](../src/storage/events.sql) transactionally.
 Existing data stays in place. There is no backfill. Back up state before
-upgrading: older runtimes refuse the expanded database, including on
-automatic fallback. Recover forward with compatible code in that case.
+upgrading: older runtimes refuse the expanded database.
 On a storage refusal keep the database and WAL together, stop coordination, back up
 the state directory and restore compatible code. Never reset a version marker to force startup.
 

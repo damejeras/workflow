@@ -1,4 +1,4 @@
-import { existsSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { existsSync, unlinkSync, writeFileSync } from "node:fs"
 import { Store } from "../storage/store"
 import { gitProject } from "../delivery/git"
 import { openCode } from "../opencode/client"
@@ -6,7 +6,7 @@ import { Coordinator } from "./reconcile"
 import { Service } from "./service"
 import { root, directory, socket } from "../settings"
 import { configure, lock, resume, stopped } from "./control"
-import { active, runtime, running } from "./versions"
+import { runtime, running } from "./versions"
 import { Updates } from "./updates"
 
 process.umask(0o077)
@@ -36,7 +36,7 @@ function serve() {
   }
   const engine = new Coordinator(root, store, config, gitProject(root, owner), openCode, stopped)
   const service = new Service(engine)
-  const updates = new Updates(store, process.argv[2])
+  const updates = new Updates(store.db)
   service.publish()
 
   if (existsSync(socket)) unlinkSync(socket)
@@ -87,11 +87,6 @@ function serve() {
     jobs.add(job)
   }
   let stopping = false
-  if (runtime !== root) {
-    const link = `${active}.${process.pid}`
-    symlinkSync(runtime, link)
-    renameSync(link, active)
-  }
   poll()
   const interval = setInterval(poll, config.pollSeconds * 1000)
   console.log(`Workflow daemon ready: ${root}`)
@@ -111,7 +106,7 @@ function serve() {
     }
     return checking
   }
-  if (process.argv[3] === "contact") void check()
+  if (process.argv[2] === "contact") void check()
 
   async function stop(next?: string) {
     if (stopping) return

@@ -1,5 +1,5 @@
 import {
-  existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync,
+  existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { digest } from "../objectives/evaluate"
@@ -16,6 +16,27 @@ export function pinned() {
   return existsSync(join(active, "src/daemon/supervise.ts"))
 }
 
+// The launcher lock serializes changes to current. Mark the outgoing digest
+// first so an interrupted switch can never leave a retired version eligible.
+export function activate(path: string) {
+  if (path === root) return
+  const target = realpathSync(path)
+  if (pinned()) {
+    const previous = realpathSync(active)
+    if (previous === target) return
+    checkVersion(basename(target))
+    writeFileSync(join(directory, `retired-${basename(previous)}`), "")
+  }
+  const link = `${active}.${process.pid}`
+  symlinkSync(target, link)
+  renameSync(link, active)
+}
+
+function checkVersion(version: string) {
+  if (existsSync(join(directory, `retired-${version}`)))
+    throw new Error("Cannot reactivate a retired workflow version; install a corrected version")
+}
+
 export async function installed() {
   if (!existsSync(join(root, ".git"))) return
   const tree = await execute("ignore", root, "ls-tree", "-rz", "HEAD", "--", ...paths)
@@ -27,11 +48,12 @@ export async function installed() {
   return { version, entries, dirty: !!dirty }
 }
 
-type Installed = NonNullable<Awaited<ReturnType<typeof installed>>>
+export type Installed = NonNullable<Awaited<ReturnType<typeof installed>>>
 
 // Copy only bytes matching the committed manifest, even across a concurrent checkout.
 export function snapshot({ version, entries, dirty }: Installed) {
   if (dirty) throw new Error("Clean workspace runtime edits before first startup")
+  checkVersion(version)
   const destination = join(directory, version)
   if (existsSync(destination)) return destination
   const temp = mkdtempSync(join(directory, "runtime-"))

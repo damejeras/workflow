@@ -375,7 +375,7 @@ exec "${Bun.which("git")}" "$@"
   }
 }, 15000)
 
-test("context initiates adoption; start resumes and failed startup rolls back", async () => {
+test("context initiates adoption and start resumes with the installed version", async () => {
   const { root, run, commit, status, state } = workspace()
   const file = join(root, "src/daemon/start.ts")
   const current = () => realpathSync(join(state, "current"))
@@ -399,17 +399,69 @@ test("context initiates adoption; start resumes and failed startup rolls back", 
     expect(current()).toBe(second)
     expect(run("./bin/wf", "start").exitCode).toBe(0)
     expect(current()).not.toBe(second)
-    const good = current()
-    writeFileSync(file, `if (process.argv[2] !== "validate") process.exit(1)\n` + readFileSync(file, "utf8"))
-    commit()
-    const restored = status()
-    expect(restored.update.failed).toContain("previous version restored")
-    expect(current()).toBe(good)
   } finally {
     run("./bin/wf", "stop")
     rmSync(root, { recursive: true, force: true })
   }
 }, 15000)
+
+for (const stage of ["before", "after"]) {
+  test(`takeover survives repeated crashes ${stage} readiness and offline repair`, async () => {
+    const { root, env, run, git, commit, status, state } = workspace()
+    const file = join(root, "src/daemon/start.ts")
+    const cli = join(root, "src/cli.ts")
+    const source = readFileSync(file, "utf8")
+    const originalCLI = readFileSync(cli, "utf8")
+    const trace = join(root, "starts")
+    const record = (version: string) =>
+      `require("node:fs").appendFileSync(${JSON.stringify(trace)}, "${version}\\n")\n`
+    const starts = () => readFileSync(trace, "utf8").trim().split("\n")
+    const current = () => realpathSync(join(state, "current"))
+    try {
+      writeFileSync(file, record("A") + source)
+      appendFileSync(cli, record("A CLI"))
+      commit()
+      const a = status()
+      const first = current()
+      const crash = `\nif (process.argv[2] !== "validate") { ${record("B")}process.exit(1) }\n`
+      writeFileSync(file, stage === "before" ? crash + source : source + crash)
+      writeFileSync(cli, originalCLI)
+      commit()
+      expect(run("./bin/wf", "context", "--session", "ses_unknown").exitCode).toBe(0)
+      await until(() => starts().filter(name => name === "B").length >= 4)
+      const second = current()
+      expect(second).not.toBe(first)
+      expect(readFileSync(a.log, "utf8")).toContain(`${basename(second)} daemon exited (1)`)
+      expect(run("./bin/wf", "stop").exitCode).toBe(0)
+      const count = starts().length
+      expect(status().state).toBe("stopped")
+      const restart = Bun.spawn(["./bin/wf", "start"], { cwd: root, env, stderr: "pipe" })
+      await until(() => starts().length > count)
+      expect(current()).toBe(second)
+      expect(run("./bin/wf", "stop").exitCode).toBe(0)
+
+      await restart.exited
+      git("restore", "--source=HEAD~", "src")
+      commit()
+      expect(run("./bin/wf", "start").stderr.toString()).toContain("retired")
+      expect(status().state).toBe("stopped")
+      expect(current()).toBe(second)
+
+      writeFileSync(cli, originalCLI)
+      writeFileSync(file, source + "\n// corrected installation\n")
+      commit()
+      expect(run("./bin/wf", "start").exitCode).toBe(0)
+      const c = status()
+      expect(c.update.running).toBe(c.update.available)
+      expect(current()).not.toBe(second)
+      const history = starts()
+      expect(history.slice(history.indexOf("B")).every(name => name === "B")).toBe(true)
+    } finally {
+      run("./bin/wf", "stop")
+      rmSync(root, { recursive: true, force: true })
+    }
+  }, 20000)
+}
 
 test("unsupported stored formats are refused without changing existing data", () => {
   const { root } = workspace()

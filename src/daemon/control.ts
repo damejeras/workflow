@@ -1,6 +1,9 @@
+import { Database } from "bun:sqlite"
 import { closeSync, constants, existsSync, realpathSync, openSync, unlinkSync, writeFileSync } from "node:fs"
+import { basename } from "node:path"
 import { directory, prepareDirectory, root, settings, socket } from "../settings"
-import { active, installed, pinned, snapshot } from "./versions"
+import { validate } from "./updates"
+import { activate, active, installed, pinned, snapshot } from "./versions"
 
 export const log = `${directory}/daemon.log`
 const marker = `${directory}/stopped`
@@ -106,6 +109,34 @@ export async function connect(action: string) {
   throw new Error(`Workflow draining or unavailable; retry with identical input and the same request ID. See ${log}`)
 }
 
+// A failed daemon may never reach /contact. While stopped, preflight the
+// repair without opening the real database through the failed runtime's Store.
+async function repair() {
+  if (!pinned()) return
+  const guards: number[] = []
+  try {
+    for (const name of ["launcher", "daemon"]) {
+      const fd = lock(name)
+      if (fd === undefined) throw new Error("Wait for ./bin/wf stop to finish")
+      guards.push(fd)
+    }
+    const current = await installed()
+    if (!current || current.dirty || basename(realpathSync(active)) === current.version) return
+    const db = new Database(`${directory}/workflow.sqlite`, { readonly: true })
+    try {
+      const path = await validate(current, db)
+      const latest = await installed()
+      if (!latest || latest.dirty || latest.version !== current.version)
+        throw new Error("Workflow checkout changed during validation; retry start")
+      activate(path)
+    } finally {
+      db.close()
+    }
+  } finally {
+    for (const fd of guards.reverse()) closeSync(fd)
+  }
+}
+
 export async function control(action: "start" | "stop") {
   prepareDirectory()
   const guard = lock("control", 5)
@@ -113,7 +144,10 @@ export async function control(action: "start" | "stop") {
   try {
     if (action === "start") {
       configure()
-      if (stopped()) unlinkSync(marker)
+      if (stopped()) {
+        await repair()
+        unlinkSync(marker)
+      }
       return
     }
     writeFileSync(marker, "", { mode: 0o600 })
