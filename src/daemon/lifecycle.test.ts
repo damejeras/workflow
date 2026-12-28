@@ -515,14 +515,56 @@ test("a lost prompt acknowledgment and restart reuse both peer and prompt identi
   expect(t.peers.size).toBe(2)
   expect(t.messages.size).toBe(2)
   expect(t.current().phase).toBe("working")
-  const age = () => t.api.engine.store.save({ ...t.current(), updated: 0 })
-  age()
+})
+
+test("resolving exhausted idle recovery delivers the decision to both peers across restart", async () => {
+  const t = await fixture()
   await t.tick()
-  age()
-  await t.tick()
-  age()
-  await t.tick()
+  const { worker, reviewer, round } = t.current()
+  for (let i = 0; i < 3; i++) {
+    expect(t.current().intervention).toBeUndefined()
+    t.api.engine.store.save({ ...t.current(), updated: 0 })
+    await t.tick()
+  }
+  expect(t.messages.size).toBe(4) // two assignments and two nudges
   expect(t.current().intervention?.question).toContain("idle")
+  const original = t.current().intervention!.ref
+  const { ref } = await t.request("acquire", "1", { ref: original })
+  const decision = "Resume from the existing checkout"
+  const basis = "Both histories confirm the edits are intact"
+  const answer = { ref, decision, basis, retry: "true" }
+  await expect(t.request("resolve", "1", answer, B)).rejects.toThrow("Acquire")
+  await expect(t.request("resolve", "1", { ...answer, ref: original })).rejects.toThrow("Stale")
+  await t.request("resolve", "1", answer)
+  const accepted = t.current()
+  await expect(t.request("resolve", "1", { ...answer, decision: "Start over" })).rejects.toThrow("Stale")
+  expect(t.current()).toEqual(accepted)
+
+  const send = t.sessions.send
+  const deliveries: { id: string; message: string; text: string }[] = []
+  t.sessions.send = async (id, message, text, resume, delivery) => {
+    await send(id, message, text, resume, delivery)
+    if (!text) return
+    deliveries.push({ id, message, text })
+    if (id === worker && deliveries.length === 2) throw new Error("lost worker receipt")
+  }
+  await t.tick()
+  expect(t.current().phase).toBe("dispatch")
+  t.restart()
+  t.api.engine.store.save({ ...t.current(), retryAt: 0 })
+  await t.tick()
+  expect(t.current()).toMatchObject({ phase: "working", revision: 1, contract, worker, reviewer })
+  expect(t.current().round).not.toBe(round)
+  expect(t.peers.size).toBe(2)
+  const first = deliveries.slice(0, 2)
+  expect(first.map(d => d.id)).toEqual([reviewer, worker])
+  expect(first[0].message).not.toBe(first[1].message)
+  expect(deliveries.slice(2)).toEqual(first)
+  for (const { text } of first) {
+    expect(text).toContain(decision)
+    expect(text).toContain(basis)
+  }
+  await expect(t.report({ round, question: "obsolete" })).rejects.toThrow("Obsolete")
 })
 
 test("release holds survive restart and landing recovers after Git succeeded before closure", async () => {

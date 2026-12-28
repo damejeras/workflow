@@ -258,6 +258,8 @@ export class Coordinator {
       attention(
         o,
         "Both sessions are idle after recovery attempts. Inspect the last messages before proceeding.",
+        undefined,
+        true,
       )
       this.save(o)
       return
