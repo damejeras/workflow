@@ -2,6 +2,16 @@ import { Database } from "bun:sqlite"
 import { readFileSync } from "node:fs"
 import { attention, type Objective } from "../objectives/objective"
 
+function objective(id: number, body: string): Objective {
+  const o = { ...JSON.parse(body), id }
+  // Old questions may still carry a claim. Keep the question and its current reference.
+  if (o.intervention) {
+    delete o.intervention.handler
+    delete o.intervention.heldSince
+  }
+  return o
+}
+
 export class Store {
   db: Database
 
@@ -55,9 +65,9 @@ export class Store {
     )
   }
 
-  save(o: Objective, change?: "ownership") {
+  save(o: Objective) {
     const update = () => {
-      if (change !== "ownership" && o.intervention && this.get(o.id)?.intervention?.ref !== o.intervention.ref)
+      if (o.intervention && this.get(o.id)?.intervention?.ref !== o.intervention.ref)
         this.notify(o.id, "blocked")
       this.update(o)
     }
@@ -74,14 +84,14 @@ export class Store {
     const row = this.db
       .query<{ body: string }, [number]>("SELECT body FROM objectives WHERE id = ?")
       .get(id)
-    return row ? { ...JSON.parse(row.body), id } : undefined
+    return row ? objective(id, row.body) : undefined
   }
 
   list(): Objective[] {
     return this.db
       .query<{ id: number; body: string }, []>("SELECT id, body FROM objectives ORDER BY id")
       .all()
-      .map((row) => ({ ...JSON.parse(row.body), id: row.id }))
+      .map((row) => objective(row.id, row.body))
   }
 
   close(o: Objective, text: string, cleanupCommit?: string) {
@@ -114,11 +124,12 @@ export class Store {
       .get()
   }
 
-  registered(session: string) {
+  participates(session: string) {
     return !!this.db.query("SELECT 1 FROM orchestrators WHERE session=?").get(session)
   }
 
   subscribe(session: string, id: number) {
+    this.db.run("INSERT OR IGNORE INTO orchestrators(session) VALUES (?)", [session])
     this.db.run("INSERT OR IGNORE INTO subscriptions VALUES (?,?)", [session, id])
   }
 

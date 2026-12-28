@@ -26,7 +26,7 @@ upgrade from `worktrees/main`.
    selected templates in `templates/<folder>/`. Keep project instructions out
    of shared parent directories and shared OpenCode settings.
 4. Run `./bin/setup`, then `./bin/wf status --json`. Confirm the running and available
-   digests agree and `./bin/wf list` is empty. Start fresh sessions and attach
+   digests agree and `./bin/wf list` is empty. Start fresh sessions in
    the new workspace root.
 
 ## Settings
@@ -129,18 +129,19 @@ if missing. Setup leaves an existing file untouched and rejects the old plugin
 path. Add the plugin to enable orchestration guidance and live status, or omit
 it to use the CLI alone. With the plugin, independent root sessions receive
 [orchestration guidance](../src/opencode/orchestrator.md) on their first
-prompt, even offline or unattached. Project sessions use their own instructions.
-Only attached roots can receive live workflow status. In an initialized workspace
+prompt, even offline. Project sessions use their own instructions.
+Roots that create or follow work receive live workspace notices, including blocked
+references, pending accounts, holds and cleanup failures. In an initialized workspace
 the hook may start the daemon without waiting for readiness, so status may
 be absent on the first call. Opening an editor window alone has no effect.
 
 ### Subscription wakes
 
-Creation automatically subscribes the attached root. Other attached roots
-can use `./bin/wf subscribe 11 --request follow-11`. No monitor or extra
+Creation automatically follows the objective. Other workspace roots
+can use `./bin/wf show 11 --follow`. No monitor or extra
 setting is needed. The daemon records recipients when a new question blocks
 work, a change integrates locally, or verification confirms satisfaction
-without changes. Taking or releasing a question, ordinary progress, retries
+without changes. Answers, ordinary progress, retries
 and withdrawal don't send notifications. New subscribers get future events.
 The event survives closure, account acknowledgment and daemon restart.
 
@@ -172,7 +173,7 @@ request's `[orchestration, local engineering]` flags. The live raw index shows
 discovered instruction files but omits context-hook additions in this version;
 the provider request confirms those additions. Expect `[true,false]` at root
 and `[false,true]` with only the assignment's `AGENTS.md` in the worktree.
-The probe attaches a disposable root, blocks a fixture objective, checks
+The probe subscribes a disposable root, blocks a fixture objective, checks
 the second model request for the new event and compares terminal user
 blocks before and after the wake. It replays the ticket and checks for
 an idle session with no extra model request.

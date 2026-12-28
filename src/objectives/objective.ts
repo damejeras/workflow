@@ -5,8 +5,6 @@ export interface Intervention {
   question: string
   recommendation?: string
   resumePair?: boolean
-  handler?: string
-  heldSince?: string
 }
 
 export interface Assessment {
@@ -110,7 +108,6 @@ export function snapshot(o: Objective) {
     progress: progress(o),
     question: b?.question,
     recommendation: b?.recommendation,
-    handler: b?.handler,
-    heldSince: b?.heldSince,
+    ref: b?.ref,
   }
 }

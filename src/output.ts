@@ -3,7 +3,7 @@ import type { Updates } from "./daemon/updates"
 import type { describe } from "./request"
 
 type Overview = ReturnType<typeof overview>
-type Detail = ReturnType<typeof describe>
+type Detail = ReturnType<typeof describe> & { following?: boolean }
 type Summary = Overview["objectives"][number]
 type Notices = { hold?: Overview["hold"]; viewError?: string }
 type Status = Notices & {
@@ -47,8 +47,7 @@ function objective(o: Summary | Detail) {
   const rows = [`#${o.id} rev ${o.revision} ${o.state} (${o.repository}): ${o.title}`]
   const b = "contract" in o ? o.intervention : o.attention
   if (b) {
-    const since = b.heldSince ? ` since ${b.heldSince}` : ""
-    rows.push(`  ${b.ref} (${b.handler ?? "unassigned"}${since}) · Question: ${b.question}`)
+    rows.push(`  ${b.ref} · Question: ${b.question}`)
     if (b.recommendation) rows.push(`  Recommendation: ${b.recommendation}`)
   } else rows.push(`  ${o.progress}`)
   return rows
@@ -66,6 +65,7 @@ function list(result: Overview & Notices) {
 
 function show(o: Detail) {
   const rows = objective(o)
+  if (o.following) rows.push(`Following #${o.id}`)
   rows.push(`Name: ${o.name}`, `Worker: ${o.worker}`, `Reviewer: ${o.reviewer}`)
   if (o.base) rows.push(`Base: ${o.base}`)
   if (o.dependsOn.length && o.state !== "queued") rows.push(`Depends on: ${o.dependsOn.join(", ")}`)
@@ -85,9 +85,6 @@ type Receipt = {
   name?: string
   repository?: string
   revision?: number
-  session?: string
-  handler?: string
-  ref?: string
   acknowledged?: number
   reference?: string
   cleared?: string
@@ -96,12 +93,7 @@ type Receipt = {
 
 function receipt(action: string, r: Receipt) {
   switch (action) {
-    case "attach": return `Attached ${r.session}`
-    case "create": return `Queued #${r.id}: ${r.name} (${r.repository})`
-    case "subscribe": return `Subscribed to #${r.id}`
-    case "acquire":
-    case "takeover": return `#${r.id} assigned to ${r.handler} · ${r.ref}`
-    case "release": return `#${r.id} unassigned · ${r.ref}`
+    case "create": return `Queued #${r.id}: ${r.name} (${r.repository}) · following`
     case "resolve": return `Resolved question for #${r.id} · revision ${r.revision}`
     case "revise": return `Revised #${r.id} · revision ${r.revision}`
     case "withdraw": return `Withdrawing #${r.id} · revision ${r.revision}`

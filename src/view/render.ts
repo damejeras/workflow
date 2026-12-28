@@ -17,8 +17,7 @@ export type ObjectiveView = {
   progress: string
   question?: string
   recommendation?: string
-  handler?: string
-  heldSince?: string
+  ref?: string
 }
 
 function marker(name: string) {
@@ -38,10 +37,8 @@ function markdown(o: ObjectiveView) {
       break
     case "blocked": {
       if (o.question) sections.push(`> **Decision needed:** ${o.question.replaceAll("\n", "\n> ")}`)
-      const since = o.heldSince ? ` · since ${o.heldSince}` : ""
-      const handling = o.handler ? `${o.handler}${since}` : "Unassigned"
       const recommendation = o.recommendation ? `  \n**Recommendation:** ${o.recommendation}` : ""
-      sections.push(`**Handling:** ${handling}${recommendation}`, o.progress)
+      sections.push(`**Reference:** ${o.ref}${recommendation}`, o.progress)
       break
     }
   }

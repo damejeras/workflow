@@ -72,7 +72,6 @@ for dir in "$PWD" "$PWD/repositories/shop/one"; do
     until capture | grep -q 'Reply OK'; do (( SECONDS < deadline )) || exit 1; done
     capture > /mnt/before
     echo '{"pollSeconds":1}' > config/workflow.json
-    OPENCODE_SESSION_ID=$id ./bin/wf attach --authorized fixture --request probe
     ./bin/wf stop
     export ROOT_ID=$id
     bun -e '

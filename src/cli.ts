@@ -10,13 +10,9 @@ const help = `Usage: ./bin/wf COMMAND [objective] [flags]
 start | stop                        Resume or persistently pause coordination
 daemon                              Start in foreground (one per workspace)
 status | list | show ID             Inspect the workspace
-attach --authorized "basis"         Register the current orchestrator
 create --repository PATH --file FILE --title TITLE --authorized "owner instruction" [--after 1,2] [--force]
-subscribe ID                        Follow another objective
-acquire ID --ref REF                Take an unassigned question
-release ID --ref REF                Relinquish an intervention
-takeover ID --ref REF --authorized "owner direction"
-resolve ID --ref REF --decision TEXT --basis TEXT [--takeover --authorized TEXT]
+show ID --follow                    Inspect and follow future events
+resolve ID --ref REF --decision TEXT --basis TEXT
   --file revised.md --authorized TEXT [--force]   Adopt amended contract
   --retry                               Retry without changing the contract
 revise ID --revision N --file FILE --authorized TEXT [--ref REF] [--force]
@@ -32,7 +28,8 @@ Add --json for complete command results. Use show ID for the full contract.
 Jev automatically checks submitted contracts. Rejections list only the concerns.
 Try without --force first. Revise where possible; --force overrides quality findings only.
 
-For every workflow record mutation supply --request ID. Reuse it only for identical retries.
+Creation follows automatically. Repeating show --follow refreshes details without a request ID.
+For all other mutations supply --request ID. Reuse it only for identical retries.
 Mutations use OPENCODE_SESSION_ID. Only the context hook accepts --session.
 Use --file - to read the contract from standard input.`
 
@@ -59,7 +56,8 @@ async function run() {
     " ",
   ))
     options[key] = { type: "string" }
-  for (const key of ["approved", "takeover", "retry", "force"]) options[key] = { type: "boolean" }
+  for (const key of ["approved", "retry", "force"]) options[key] = { type: "boolean" }
+  if (action === "show") options.follow = { type: "boolean" }
   if (action !== "context") options.json = { type: "boolean" }
   const { values: { json, ...values }, positionals } = parseArgs({ args: argv, allowPositionals: true, options })
   if (positionals.length > 1) throw new Error("Unexpected positional arguments; see ./bin/wf help")
@@ -85,6 +83,8 @@ async function run() {
   })
   const { result, error } = await response.json()
   if (!response.ok) throw new Error(error ?? "Daemon rejected request")
+  if (args.follow && result.following !== true)
+    throw new Error("Daemon did not confirm following; check ./bin/wf status")
   if (action === "context") process.stdout.write(result)
   else print(action, result, json === true)
 }

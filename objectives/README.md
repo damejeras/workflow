@@ -11,15 +11,13 @@ objectives/blocked/009-data-retention.md
 
 ## Work with your orchestrator
 
-Start OpenCode in the workspace root. At your explicit request, that session registers once:
-
-```sh
-./bin/wf attach --authorized 'Owner requested orchestration here' --request register-1
-```
+Start OpenCode in the workspace root. Any independent, unarchived root session
+outside an engineering assignment can orchestrate work. Terminals and subagents
+can inspect work with `list`, `status` and `show ID` without following it.
 
 `OPENCODE_SESSION_ID` identifies the caller. Mutations take their session identity from the OpenCode environment; only the context hook accepts `--session`.
 The workspace and socket are private to the local user. IDs identify cooperative agents; this is not
-authentication against other code running as that user. Forks must register afresh.
+authentication against other code running as that user. Forks follow independently.
 
 Discuss the outcome before authorizing work. Prepare a Markdown contract outside `objectives/`
 describing the desired condition, why it matters, scope, constraints, owner decisions and observable
@@ -37,7 +35,7 @@ worktrees are rejected. The target stays fixed through revisions and retries.
 Both peers share a sibling worktree. The directory name `main` is independent of
 the branch name; the daemon pins each repository's branch on first use.
 
-From a registered session, `create`, `revise` and `resolve --file` automatically send the exact
+`create`, `revise` and `resolve --file` automatically send the exact
 contract to Jev via OpenCode. A quality rejection leaves work unchanged and lists only
 the concerns, including uncertain findings. For example, if the only concern is a possible
 conflict, the message is “Requirements may conflict.” Successful submissions include no
@@ -54,8 +52,12 @@ changing Jev’s configuration or commissioning a change.
 
 Reuse a request ID for identical retries. Change it for a new action. Pass `--after 5,7` to wait for
 earlier objectives in any repository of this workspace. Creation queues immediately and returns preallocated peer IDs. No draft or second
-backlog. To follow another assignment, use `./bin/wf subscribe 11 --request follow-11`.
-Creation and subscription [wake your idle root](../config/README.md#subscription-wakes)
+backlog. The creator follows automatically. Use `./bin/wf show 11 --follow`
+to see current details and follow future events for any outstanding objective,
+including queued or blocked work. Repeat without a request ID to refresh.
+A successful follow confirms enrollment; a closed objective cannot be followed.
+Multiple sessions can follow independently. Following grants no authority.
+Creation and following [wake your idle root](../config/README.md#subscription-wakes)
 when work blocks, integrates or is verified as already satisfied.
 
 The worker and reviewer talk directly. Each chooses and runs checks under the project's
@@ -79,21 +81,21 @@ the objective or repeating the merge.
 
 ## When a question needs attention
 
-All blocked questions stay discoverable via `./bin/wf list`, including those held by other conversations.
-Use `./bin/wf show ID` for the current reference. Acquire before intervening:
+Use `./bin/wf list` to find blockers and `./bin/wf show ID` to check the current
+question and reference. Any eligible root can answer directly, even without
+following. Resolve issues within existing authority and consult the owner on
+consequential choices. Amendments require owner authorization and evaluation.
 
 ```sh
-./bin/wf acquire 9 --ref int_CURRENT --request handle-9
-# Use the NEW reference from acquire.
-./bin/wf resolve 9 --ref int_NEW --decision 'Retain the agreed invoice fields' \
+./bin/wf resolve 9 --ref int_CURRENT --decision 'Retain the agreed invoice fields' \
   --basis 'Owner clarified retention scope' --file /path/to/amended.md \
   --authorized 'Owner approved revised terms' --request answer-9
 ```
 
-Use `--retry` instead of `--file` only for an operational retry without a contract change. A hold
-survives inactivity and restarts. `release` gives it up. `takeover` or `resolve --takeover` requires
-explicit owner direction or a definitive answer to that question. Never automatically resubmit an
-old answer under a new reference. Clarifications do not authorize new implementation while blocked.
+Use `--retry` instead of `--file` only for an operational retry without a contract change.
+The first valid answer wins. If the reference changes, recheck the question.
+Never automatically resubmit an old answer under a new reference.
+Clarifications do not authorize new implementation while blocked.
 
 `revise` and `withdraw` require the observed revision and, if blocked, its current reference. Check
 the response before assuming a pending integration stopped. See `./bin/wf help` for flags.

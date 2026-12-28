@@ -1,5 +1,5 @@
 import type { Store } from "./storage/store"
-import { find, requireText, type Command, type Config } from "./request"
+import { requireText, type Command, type Config } from "./request"
 import { digest } from "./objectives/evaluate"
 import { intervene } from "./interventions/resolve"
 import { create, revise } from "./objectives/create"
@@ -40,30 +40,17 @@ export function mutation(store: Store, c: Command, config: Config) {
 }
 
 function change(store: Store, c: Command, config: Config) {
-  const { session, action, target, args } = c
+  const { action, target, args } = c
   const { db } = store
   if (action === "report") return report(store, c)
-  if (action === "attach") {
-    db.run("INSERT OR IGNORE INTO orchestrators(session) VALUES (?)", [session])
-    return { session }
-  }
-  if (!store.registered(session)) throw new Error("Attach this owner-facing session first")
   switch (action) {
     case "create":
       return create(store, c, config)
     case "revise":
     case "withdraw":
       return revise(store, c)
-    case "acquire":
     case "resolve":
-    case "release":
-    case "takeover":
       return intervene(store, c)
-    case "subscribe": {
-      const o = find(store, target)
-      store.subscribe(session, o.id)
-      return { id: o.id }
-    }
     case "ack": {
       requireText(args.shown, "--shown (prior visible reply or owner acknowledgment)")
       if (!db.run("DELETE FROM accounts WHERE objective=?", [Number(target)]).changes)

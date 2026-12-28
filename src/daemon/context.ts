@@ -22,7 +22,7 @@ export function overview(store: Store) {
 // Inject identifiers and state only. Questions, advice and peer prose are
 // untrusted data and can be retrieved through `show` and `list`.
 export function context(store: Store, session: string) {
-  if (!store.registered(session)) return ""
+  if (!store.participates(session)) return ""
   const subscribed = new Set(
     store.db
       .query<{ objective: number }, [string]>("SELECT objective FROM subscriptions WHERE session=?")
@@ -44,9 +44,7 @@ export function context(store: Store, session: string) {
   const blocked = rows.filter((o) => o.intervention)
   for (const o of blocked.slice(0, 12)) {
     const b = o.intervention!
-    lines.push(
-      `Blocked ${o.id}, ${!b.handler ? "unassigned" : b.handler === session ? "your intervention" : "held elsewhere"}; ./bin/wf show ${o.id}`,
-    )
+    lines.push(`Blocked ${o.id}, ${b.ref}; ./bin/wf show ${o.id}`)
   }
   if (blocked.length > 12) lines.push(`${blocked.length} blocked in total; see ./bin/wf list.`)
   for (const o of rows.filter((o) => subscribed.has(o.id) && !o.intervention).slice(0, 12)) {

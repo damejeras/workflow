@@ -29,21 +29,18 @@ function file(state: ObjectiveView["state"]) {
   return join(tree, state, `${order.name}.md`)
 }
 
-test("a decision stays visible through handoff and disappears on resumption", () => {
+test("a decision stays visible with its reference and disappears on resumption", () => {
   render(root, [order])
   expect(readFileSync(file("queued"), "utf8")).toContain("**Waiting for:** Assignment.")
   const blocked: ObjectiveView = {
-    ...order, state: "blocked", question: "Can a token expire?",
+    ...order, state: "blocked", ref: "int_current", question: "Can a token expire?",
     recommendation: "Keep it for a day.", progress: "Retries have no time limit.",
   }
   render(root, [blocked])
   expect(existsSync(file("queued"))).toBe(false)
-  expect(readFileSync(file("blocked"), "utf8")).toContain("Unassigned")
-
-  render(root, [{ ...blocked, handler: "ses_owner", heldSince: "10:15 UTC" }])
   const text = readFileSync(file("blocked"), "utf8")
   for (const fact of [
-    "# Order retries", "Can a token expire?", "ses_owner", "10:15 UTC",
+    "# Order retries", "Can a token expire?", "int_current",
     "Keep it for a day.", blocked.progress, order.contract,
     "/ws/repositories/shop/011-order-idempotency", "objective/011-order-idempotency",
   ]) expect(text).toContain(fact)

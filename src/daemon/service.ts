@@ -30,6 +30,12 @@ export class Service {
     const { action, target, session, args } = c
     if (action !== "create" && args.repository !== undefined)
       throw new Error("--repository is fixed at creation")
+    if (args.follow !== undefined && (action !== "show" || args.follow !== "true"))
+      throw new Error("Use show ID --follow")
+    // Retired commands must not replay old receipts during an upgrade.
+    if (["attach", "subscribe", "acquire", "release", "takeover"].includes(action))
+      throw new Error(`Unknown operation: ${action}`)
+    if (args.takeover !== undefined) throw new Error("Unknown option --takeover")
     if (action === "context") {
       if (args.received !== undefined) {
         store.db.run(
@@ -41,24 +47,31 @@ export class Service {
       return context(store, session)
     }
     if (action === "list") return { ...overview(store), viewError: this.viewError }
-    if (action === "show") return describe(find(store, target))
+    if (action === "show" && args.follow === undefined) return describe(find(store, target))
     if (action === "status")
       return { workspace: root, state: "running", pid: process.pid, log, viewError: this.viewError, hold: store.hold() }
-    if (!/^ses_[a-zA-Z0-9_-]+$/.test(session)) throw new Error("Run in OpenCode or supply --session")
-    if (action === "attach") {
-      requireText(args.authorized, "--authorized (owner request to register this root)")
-      if (!(await sessions.root(session, root)))
-        throw new Error("Expected an independent owner-facing workspace session")
-    }
+    if (!/^ses_[a-zA-Z0-9_-]+$/.test(session)) throw new Error("Run in OpenCode")
     const submission = action === "create" || action === "revise" ||
       (action === "resolve" && args.contract !== undefined)
     if (args.force !== undefined && !submission)
       throw new Error("--force applies only to create, revise and resolve with --file")
+    async function requireRoot() {
+      if (!(await sessions.root(session, root)))
+        throw new Error("Expected an independent workspace root session")
+    }
+    if (action === "show") {
+      await requireRoot()
+      return store.db.transaction(() => {
+        const o = find(store, target)
+        store.subscribe(session, o.id)
+        return { ...describe(o), following: true }
+      })()
+    }
     const change = mutation(store, c, config)
+    const prior = change.replay()
+    if (prior) return prior
+    if (action !== "report") await requireRoot()
     if (submission) {
-      const prior = change.replay()
-      if (prior) return prior
-      if (!store.registered(session)) throw new Error("Attach this owner-facing session first")
       const contract = requireText(args.contract, "--file")
       try {
         if (action === "create")
@@ -79,7 +92,7 @@ export class Service {
     if (
       busy.has(Number(target)) &&
       !changingAssessment &&
-      !["report", "subscribe", "ack"].includes(action)
+      !["report", "ack"].includes(action)
     ) {
       const prior = submission && change.replay()
       if (prior) return prior

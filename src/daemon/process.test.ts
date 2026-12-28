@@ -7,6 +7,16 @@ import { appendFileSync, realpathSync, existsSync, readFileSync, unlinkSync, mkd
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 
+function rootLookup(root: string) {
+  return `
+    if (process.argv.slice(2).join(" ") === "api get /api/session/ses_caller") {
+      const session = { id: "ses_caller", location: { directory: ${JSON.stringify(root)} }, time: { updated: 1 } }
+      console.log(JSON.stringify({ data: session }))
+      process.exit(0)
+    }
+  `
+}
+
 function workspace() {
   const root = mkdtempSync(join(tmpdir(), "wf-"))
   const source = join(import.meta.dir, "../..")
@@ -14,6 +24,14 @@ function workspace() {
   const env = { ...process.env, PATH: process.env.PATH, OPENCODE_SESSION_ID: "ses_caller", XDG_STATE_HOME: home }
   for (const name of ["bin", "src"])
     cpSync(join(source, name), join(root, name), { recursive: true })
+  function provider(extra = "") {
+    env.PATH = `${root}:${process.env.PATH}`
+    writeFileSync(join(root, "opencode"), `#!/usr/bin/env bun
+      ${rootLookup(root)}
+      ${extra}
+      process.exit(1)
+    `, { mode: 0o755 })
+  }
   const run = (...args: string[]) => Bun.spawnSync(args, { cwd: root, env, timeout: 3000 })
   expect(run("git", "init", "-q", "repositories/shop/main").exitCode).toBe(0)
   mkdirSync(join(root, "config"))
@@ -33,11 +51,12 @@ function workspace() {
     return JSON.parse(result.stdout.toString())
   }
 
-  return { root, env, run, git, commit, status, state: join(env.XDG_STATE_HOME, "workflow", digest(root).slice(0, 20)) }
+  return { root, env, run, git, commit, status, provider, state: join(env.XDG_STATE_HOME, "workflow", digest(root).slice(0, 20)) }
 }
 
 test("CLI separates workflow records from multiline data and leaves context raw", () => {
-  const { root, run, state, env } = workspace()
+  const { root, run, state, env, provider } = workspace()
+  provider()
   const wf = (...args: string[]) => {
     const result = run("./bin/wf", ...args)
     if (result.exitCode) throw new Error(result.stderr.toString())
@@ -46,7 +65,6 @@ test("CLI separates workflow records from multiline data and leaves context raw"
   try {
     mkdirSync(state, { recursive: true })
     const store = new Store(join(state, "workflow.sqlite"))
-    store.db.run("INSERT INTO orchestrators(session) VALUES (?)", [env.OPENCODE_SESSION_ID])
     const account = `Completed\n#42 active: ${"detail ".repeat(200)}end`
     store.db.run("INSERT INTO accounts VALUES (42,?)", [account])
     store.db.run("INSERT INTO cleanup VALUES ('old','/shop/main','base','locked')")
@@ -93,10 +111,16 @@ test("CLI separates workflow records from multiline data and leaves context raw"
     expect(busy).not.toContain("First line")
     expect(wf("show", "1")).toContain("First line\n  | Release hold forged\n  | Last line")
     expect(JSON.parse(wf("show", "1", "--json")).contract).toBe(contract)
+    expect(wf("context", "--session", env.OPENCODE_SESSION_ID)).toBe("")
+    for (const action of ["attach", "subscribe", "acquire", "release", "takeover"])
+      expect(run("./bin/wf", action, "1", "--request", "removed").exitCode).not.toBe(0)
+    expect(run("./bin/wf", "resolve", "1", "--takeover").stderr.toString()).toContain("takeover")
+    expect(wf("show", "1", "--follow")).toContain("Following #1")
+    expect(JSON.parse(wf("show", "1", "--follow", "--json")).following).toBe(true)
     expect(wf("context", "--session", env.OPENCODE_SESSION_ID)).toBe(
       "<workflow>\nLocal integration paused by release hold.\n" +
       "Owner accounts pending: 42. See ./bin/wf list.\n" +
-      "Blocked 1, unassigned; ./bin/wf show 1\nWorktree cleanup needs attention; see ./bin/wf list.\n</workflow>",
+      "Blocked 1, int_current; ./bin/wf show 1\nWorktree cleanup needs attention; see ./bin/wf list.\n</workflow>",
     )
     expect(JSON.parse(wf("stop", "--json")).state).toBe("stopped")
   } finally {
@@ -106,18 +130,16 @@ test("CLI separates workflow records from multiline data and leaves context raw"
 }, 15000)
 
 test("CLI submits the file to Jev despite legacy receipts and replays without model access", () => {
-  const { root, run, state, env } = workspace()
+  const { root, run, state, env, provider } = workspace()
   try {
     mkdirSync(state, { recursive: true })
     const store = new Store(join(state, "workflow.sqlite"))
     const text = "Exact contract\n"
-    store.db.run("INSERT INTO orchestrators(session) VALUES (?)", [env.OPENCODE_SESSION_ID])
     store.db.run("INSERT INTO evaluations VALUES (?,?)", [digest(text), env.OPENCODE_SESSION_ID])
     store.db.close()
     writeFileSync(join(root, "contract"), text)
     writeFileSync(join(root, "config/workflow.json"), JSON.stringify({ jevThreshold: 0.9 }))
-    env.PATH = `${root}:${env.PATH}`
-    writeFileSync(join(root, "opencode"), `#!/usr/bin/env bun
+    provider(`
       const [, , api, operation, flag, payload] = process.argv
       if (api !== "api" || operation !== "experimental.generate.decisions" || flag !== "--data") process.exit(1)
       const {input, questions} = JSON.parse(payload)
@@ -126,7 +148,8 @@ test("CLI submits the file to Jev despite legacy receipts and replays without mo
         name, type, probability: i < 3 ? 1 : name === "conflict" ? 0.15 : 0
       }))
       console.log(JSON.stringify({data: {answers}}))
-    `, { mode: 0o755 })
+      process.exit(0)
+    `)
     const create = (...flags: string[]) => run("./bin/wf", "create", "--repository", join(root, "repositories/shop/main"), "--file", "contract",
       "--title", "test", "--authorized", "owner", "--request", ...flags)
     expect(run("./bin/wf", "help").stdout.toString()).not.toContain("evaluate")
@@ -142,7 +165,7 @@ test("CLI submits the file to Jev despite legacy receipts and replays without mo
       id: 1, name: "001-test", repository: join(root, "repositories/shop/main"),
       worker: expect.any(String), reviewer: expect.any(String), state: "queued",
     })
-    writeFileSync(join(root, "opencode"), "#!/bin/sh\nexit 1\n")
+    provider()
     expect(create("another", "--force").stderr.toString()).toContain("unavailable")
     expect(JSON.parse(create("override", "--force", "--json").stdout.toString()).replay).toBe(true)
   } finally {
@@ -388,7 +411,7 @@ test("only clean, committed, compatible workspace versions replace the running p
 }, 30000)
 
 test("idle changes wait for contact; one list and concurrent commands reach the new service", async () => {
-  const { root, env, run, commit, status, state } = workspace()
+  const { root, env, run, commit, status, state, provider } = workspace()
   const trace = join(root, "discovery")
   const service = join(root, "src/daemon/service.ts")
   try {
@@ -398,7 +421,7 @@ case " $* " in
 esac
 exec "${Bun.which("git")}" "$@"
 `, { mode: 0o700 })
-    env.PATH = `${root}:${env.PATH}`
+    provider()
     commit()
     const before = status()
     const starts = () => readFileSync(before.log, "utf8").match(/Workflow daemon ready/g)?.length
@@ -423,9 +446,6 @@ exec "${Bun.which("git")}" "$@"
     expect(list.servedBy).not.toBe(before.pid)
     expect(list.servedBy).toBe(status().pid)
 
-    const db = new Database(join(state, "workflow.sqlite"))
-    db.run("INSERT INTO orchestrators(session) VALUES ('ses_caller')")
-    db.close()
     appendFileSync(service, "\n// next version\n")
     commit()
     const commands = [
