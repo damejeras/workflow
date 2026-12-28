@@ -53,22 +53,25 @@ test("CLI submits the file to Jev despite legacy receipts and replays without mo
       if (api !== "api" || operation !== "experimental.generate.decisions" || flag !== "--data") process.exit(1)
       const {input, questions} = JSON.parse(payload)
       if (input[0].text !== ${JSON.stringify(text)}) process.exit(1)
-      const answers = questions.map(({ name, type }) => ({ name, type, probability: 0.85 }))
+      const answers = questions.map(({ name, type }, i) => ({
+        name, type, probability: i < 3 ? 1 : name === "conflict" ? 0.15 : 0
+      }))
       console.log(JSON.stringify({data: {answers}}))
     `, { mode: 0o755 })
     const create = (...flags: string[]) => run("./bin/wf", "create", "--repository", join(root, "repositories/shop/main"), "--file", "contract",
       "--title", "test", "--authorized", "owner", "--request", ...flags)
-    const inspection = JSON.parse(run("./bin/wf", "evaluate", "--file", "contract").stdout.toString())
-    expect(inspection.digest).toBe(digest(text))
-    expect(inspection.threshold).toBe(0.9)
-    expect(inspection.answers).toHaveLength(11)
-    expect(inspection.answers[0]).toMatchObject({ name: "outcome", probability: 0.85, required: true, passes: false })
-    expect(inspection.answers[3]).toMatchObject({ name: "context", probability: 0.85, required: false, passes: false })
+    expect(run("./bin/wf", "help").stdout.toString()).not.toContain("evaluate")
     const rejected = create("ordinary")
     expect(rejected.exitCode).not.toBe(0)
-    expect(rejected.stderr.toString()).toContain("confidence >= 0.9")
+    expect(rejected.stdout.toString()).toBe("")
+    expect(rejected.stderr.toString()).toBe("Requirements may conflict.\n")
     expect(JSON.parse(run("./bin/wf", "list").stdout.toString()).objectives).toEqual([])
-    expect(JSON.parse(create("override", "--force").stdout.toString()).id).toBe(1)
+    const forced = create("override", "--force")
+    expect(forced.stderr.toString()).toBe("")
+    expect(JSON.parse(forced.stdout.toString())).toEqual({
+      id: 1, name: "001-test", repository: join(root, "repositories/shop/main"),
+      worker: expect.any(String), reviewer: expect.any(String), state: "queued",
+    })
     writeFileSync(join(root, "opencode"), "#!/bin/sh\nexit 1\n")
     expect(create("another", "--force").stderr.toString()).toContain("unavailable")
     expect(JSON.parse(create("override", "--force").stdout.toString()).replay).toBe(true)

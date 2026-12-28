@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { checkQuality, evaluate } from "./evaluate"
+import { evaluate } from "./evaluate"
 
 const names = [
   "outcome", "purpose", "evidence", "context", "conflict", "unrelated",
@@ -13,13 +13,13 @@ test("each predicate independently gates submission at the inclusive decimal bou
   ]) {
     const scores = names.map((name, i) => ({ name, type: "predicate", probability: i < 3 ? threshold : limit }))
     const inspect = () => evaluate("text", "t/j", threshold, async () => scores)
-    checkQuality(await inspect())
+    expect(await inspect()).toEqual([])
     for (const [i, score] of scores.entries()) {
       const boundary = score.probability
       score.probability = i < 3 ? below : above
-      const evaluation = await inspect()
-      expect(evaluation.answers[i].uncertain).toBe(true)
-      expect(() => checkQuality(evaluation)).toThrow(score.name)
+      const concerns = await inspect()
+      expect(concerns).toHaveLength(1)
+      expect(concerns[0]).toMatch(/^[A-Z][a-z ]+ may [a-z ]+\.$/)
       score.probability = boundary
     }
   }
@@ -27,12 +27,11 @@ test("each predicate independently gates submission at the inclusive decimal bou
 
 test("one all-high response fails for all eight defects", async () => {
   let calls = 0
-  const evaluation = await evaluate("text", "t/j", 0.7, async (_, __, questions) => {
+  const concerns = await evaluate("text", "t/j", 0.7, async (_, __, questions) => {
     calls++
     expect(questions.map(q => q.name)).toEqual(names)
     return questions.map(({ name, type }) => ({ name, type, probability: 0.95 }))
   })
   expect(calls).toBe(1)
-  expect(evaluation.answers.filter(a => !a.passes).map(a => a.name)).toEqual(names.slice(3))
-  expect(() => checkQuality(evaluation)).toThrow("context")
+  expect(new Set(concerns).size).toBe(8)
 })

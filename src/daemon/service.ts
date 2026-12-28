@@ -1,7 +1,7 @@
 import { log } from "./control"
 import { mutation } from "../commands"
 import { find, describe, requireText, type Command } from "../request"
-import { checkQuality, digest, evaluate } from "../objectives/evaluate"
+import { evaluate } from "../objectives/evaluate"
 import { snapshot } from "../objectives/objective"
 import { render } from "../view/render"
 import { context, overview } from "./context"
@@ -54,12 +54,6 @@ export class Service {
       (action === "resolve" && args.contract !== undefined)
     if (args.force !== undefined && !submission)
       throw new Error("--force applies only to create, revise and resolve with --file")
-    if (action === "evaluate") {
-      if (!store.registered(session)) throw new Error("Attach your session first")
-      const contract = requireText(args.contract, "--file")
-      const evaluation = await evaluate(contract, config.evaluator, config.jevThreshold, this.ask)
-      return { digest: digest(contract), ...evaluation }
-    }
     const change = mutation(store, c, config)
     if (submission) {
       const prior = change.replay()
@@ -69,8 +63,8 @@ export class Service {
       try {
         if (action === "create")
           await this.engine.git(requireText(args.repository, "--repository")).checkout()
-        const evaluation = await evaluate(contract, config.evaluator, config.jevThreshold, this.ask)
-        if (args.force !== "true") checkQuality(evaluation)
+        const concerns = await evaluate(contract, config.evaluator, config.jevThreshold, this.ask)
+        if (args.force !== "true" && concerns.length) throw new Error(concerns.join("\n"))
       } catch (error) {
         // An identical request may have committed while Jev was running.
         const concurrent = change.replay()

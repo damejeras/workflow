@@ -6,9 +6,18 @@ export function digest(value: string) {
 
 type Question = { name: string; type: "predicate"; instructions: string }
 
-const affirmative = ["outcome", "purpose", "evidence"]
 const predicates = [
-  ...affirmative, "context", "conflict", "unrelated", "scope", "undefined", "internal", "circular", "exception",
+  { name: "outcome", required: true, concern: "The intended result may be unclear." },
+  { name: "purpose", required: true, concern: "The reason for the work may be unclear." },
+  { name: "evidence", required: true, concern: "A required result may be hard to verify independently." },
+  { name: "context", required: false, concern: "Information needed to check the work may be inaccessible." },
+  { name: "conflict", required: false, concern: "Requirements may conflict." },
+  { name: "unrelated", required: false, concern: "The work may span separate problems." },
+  { name: "scope", required: false, concern: "The boundaries of the work may be unclear." },
+  { name: "undefined", required: false, concern: "An acceptance rule may depend on personal judgment." },
+  { name: "internal", required: false, concern: "An implementation choice may be unnecessarily restricted." },
+  { name: "circular", required: false, concern: "The implementation may define its own success." },
+  { name: "exception", required: false, concern: "It may be unclear which cases qualify for special treatment." },
 ]
 
 // Compare decimal probabilities: 1 - 0.7 admits 0.30000000000000004,
@@ -46,33 +55,20 @@ export async function evaluate(contract: string, model: string, threshold: numbe
   const questions: Question[] = JSON.parse(readFileSync(`${import.meta.dir}/questions.json`, "utf8"))
   if (
     questions.length !== predicates.length ||
-    questions.some((q, i) => q.name !== predicates[i] || q.type !== "predicate" || !q.instructions?.trim())
+    questions.some((q, i) => q.name !== predicates[i].name || q.type !== "predicate" || !q.instructions?.trim())
   )
     throw new Error("Expected the 11 Jev predicates in order")
   const reply = await ask(contract, model, questions)
   if (!Array.isArray(reply) || reply.length !== questions.length)
     throw new Error("Expected one Jev answer per question")
-  const answers = questions.map(({ name, instructions }) => {
+  const concerns: string[] = []
+  for (const { name, required, concern } of predicates) {
     const answer = reply.find(a => a?.name === name)
     const p = answer?.probability
     if (answer?.type !== "predicate" || !Number.isFinite(p) || p < 0 || p > 1)
-      throw new Error(`Missing or invalid Jev answer: ${name}`)
-    const required = affirmative.includes(name)
-    const yes = p >= threshold
-    const no = confidentFalse(p, threshold)
-    return { name, instructions, probability: p, required, passes: required ? yes : no, uncertain: !yes && !no }
-  })
-  return { threshold, answers }
-}
-
-export function checkQuality({ answers, threshold }: Awaited<ReturnType<typeof evaluate>>) {
-  const findings = answers.filter(a => !a.passes)
-  if (findings.length)
-    throw new Error([
-      `Jev requires confidence >= ${threshold} for each required answer:`,
-      ...findings.map(a =>
-        `${a.name} (P(true)=${a.probability}, need ${a.required}${a.uncertain ? ", uncertain" : ""}): ${a.instructions}`,
-      ),
-      "Revise --file or use --force for a considered exception. Submit changed input with a new --request ID.",
-    ].join("\n"))
+      throw new Error("Missing or invalid Jev answer")
+    const passes = required ? p >= threshold : confidentFalse(p, threshold)
+    if (!passes) concerns.push(concern)
+  }
+  return concerns
 }

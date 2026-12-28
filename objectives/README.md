@@ -38,23 +38,19 @@ Both peers share a sibling worktree. The directory name `main` is independent of
 the branch name; the daemon pins each repository's branch on first use.
 
 From a registered session, `create`, `revise` and `resolve --file` automatically send the exact
-contract to Jev via OpenCode. `./bin/wf evaluate --file /path/to/contract.md` is optional inspection;
-it grants no approval. Each [predicate](../src/objectives/questions.json) reports the probability
-that its statement is true. In one response, outcome, purpose and evidence must each reach
-`jevThreshold` (default 0.70), and each of the eight defects must score at most one minus
-that threshold (default 0.30). Both limits are inclusive. Inspection shows the required
-truth value, whether the score passes, and whether it is uncertain (neither answer reaches
-the configured confidence). Uncertainty blocks normal submission. Rejection lists every
-finding and leaves work unchanged.
+contract to Jev via OpenCode. A quality rejection leaves work unchanged and lists only
+the concerns, including uncertain findings. For example, if the only concern is a possible
+conflict, the message is “Requirements may conflict.” Successful submissions include no
+evaluation commentary.
 
 Jev screens the text. Use engineering judgment to check practical consequences and
 domain-specific loopholes.
 
-Try without `--force` first and address warnings where possible. Use your judgment to resubmit
+Try without `--force` first and address concerns where possible. Use your judgment to resubmit
 individual exceptions with `--force` and a fresh request ID without asking permission each time.
 Only quality findings can be overridden. An unavailable or invalid evaluation still blocks submission.
-If repeated false positives suggest the threshold is too aggressive, present evidence to the owner
-and obtain explicit approval before changing it in `config/workflow.json` or commissioning a change.
+If false positives recur, present evidence to the owner and obtain explicit approval before
+changing Jev’s configuration or commissioning a change.
 
 Reuse a request ID for identical retries. Change it for a new action. Pass `--after 5,7` to wait for
 earlier objectives in any repository of this workspace. Creation queues immediately and returns preallocated peer IDs. No draft or second

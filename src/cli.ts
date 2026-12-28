@@ -10,7 +10,6 @@ start | stop                        Resume or persistently pause coordination
 daemon                              Start in foreground (one per workspace)
 status | list | show ID             Inspect the workspace
 attach --authorized "basis"         Register the current orchestrator
-evaluate --file objective.md        Optional: inspect all 11 Jev predicates
 create --repository PATH --file FILE --title TITLE --authorized "owner instruction" [--after 1,2] [--force]
 subscribe ID                        Follow another objective
 acquire ID --ref REF                Take an unassigned question
@@ -28,8 +27,7 @@ report ID --round TOKEN ...         Worker only; follow assignment instructions
 
 --repository requires the exact absolute path to repositories/<folder>/main.
 
-Jev reports P(true). By default outcome, purpose and evidence must each score
->= 0.70 and the eight defects must each score <= 0.30.
+Jev automatically checks submitted contracts. Rejections list only the concerns.
 Try without --force first. Revise where possible; --force overrides quality findings only.
 
 For every workflow record mutation supply --request ID. Reuse it only for identical retries.
