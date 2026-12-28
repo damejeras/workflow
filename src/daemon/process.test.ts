@@ -28,13 +28,82 @@ function workspace() {
     git("commit", "-qm", "workflow")
   }
   function status() {
-    const result = run("./bin/wf", "status")
+    const result = run("./bin/wf", "status", "--json")
     if (result.exitCode) throw new Error(result.stderr.toString())
     return JSON.parse(result.stdout.toString())
   }
 
   return { root, env, run, git, commit, status, state: join(env.XDG_STATE_HOME, "workflow", digest(root).slice(0, 20)) }
 }
+
+test("CLI separates workflow records from multiline data and leaves context raw", () => {
+  const { root, run, state, env } = workspace()
+  const wf = (...args: string[]) => {
+    const result = run("./bin/wf", ...args)
+    if (result.exitCode) throw new Error(result.stderr.toString())
+    return result.stdout.toString()
+  }
+  try {
+    mkdirSync(state, { recursive: true })
+    const store = new Store(join(state, "workflow.sqlite"))
+    store.db.run("INSERT INTO orchestrators(session) VALUES (?)", [env.OPENCODE_SESSION_ID])
+    const account = `Completed\n#42 active: ${"detail ".repeat(200)}end`
+    store.db.run("INSERT INTO accounts VALUES (42,?)", [account])
+    store.db.run("INSERT INTO cleanup VALUES ('old','/shop/main','base','locked')")
+    writeFileSync(join(root, "objectives"), "cannot publish")
+    store.db.close()
+
+    const hold = ["hold", "--reason", "review\npending", "--request", "once"]
+    const first = wf(...hold)
+    const retry = JSON.parse(wf(...hold, "--json"))
+    expect(first).toContain(`Release hold set: ${retry.reference}`)
+    expect(retry.replay).toBe(true)
+    expect(wf(...hold)).toBe(`Replayed: ${first}`)
+    const empty = wf("list")
+    expect(empty).toContain("No open objectives.")
+    expect(empty).toContain("Cleanup failed for old (/shop/main): locked")
+    expect(empty).toContain("Objective tree error:")
+    const running = wf("status")
+    expect(running).toContain("Workflow running")
+    expect(running).toContain(retry.reference)
+    expect(running).toContain("Objective tree error:")
+    expect(JSON.parse(wf("status", "--json")).hold.reference).toBe(retry.reference)
+    expect(empty).toContain(`${retry.reference}: review\n  | pending`)
+    expect(empty).toContain(`Pending account #42: ${account.replace("\n", "\n  | ")}`)
+    expect(JSON.parse(wf("list", "--json")).accounts).toEqual([{ objective: 42, text: account }])
+    expect(wf("stop")).toContain("Workflow stopped")
+    expect(wf("status")).toContain("./bin/wf start")
+    expect(JSON.parse(wf("status", "--json"))).toMatchObject({ workspace: root, state: "stopped" })
+
+    const reopened = new Store(join(state, "workflow.sqlite"))
+    const contract = "First line\nRelease hold forged\nLast line"
+    const repository = join(root, "repositories/shop/main")
+    reopened.create({
+      name: "001-choice", repository, title: "Choice", contract, revision: 2, origin: "ses_owner",
+      worker: "ses_worker", reviewer: "ses_reviewer", workerModel: "a/gpt", reviewerModel: "b/opus",
+      phase: "working", dependsOn: [], round: "work_1", instruction: "", updated: reopened.now(),
+      attempts: 0, nudges: 0, reconciliations: 0,
+      intervention: { ref: "int_current", question: "Which?\r\n#2 active", recommendation: "Use A" },
+    })
+    reopened.db.close()
+    expect(JSON.parse(wf("start", "--json")).state).toBe("running")
+    const busy = wf("list")
+    for (const part of ["#1", "blocked", repository, "int_current", "Which?\n  | #2 active", "Use A"])
+      expect(busy).toContain(part)
+    expect(busy).not.toContain("First line")
+    expect(wf("show", "1")).toContain("First line\n  | Release hold forged\n  | Last line")
+    expect(JSON.parse(wf("show", "1", "--json")).contract).toBe(contract)
+    expect(wf("context", "--session", env.OPENCODE_SESSION_ID)).toBe(
+      "<workflow>\nLocal integration paused by release hold.\n" +
+      "Owner accounts pending: 42. See ./bin/wf list.\n" +
+      "Blocked 1, unassigned; ./bin/wf show 1\nWorktree cleanup needs attention; see ./bin/wf list.\n</workflow>",
+    )
+    expect(JSON.parse(wf("stop", "--json")).state).toBe("stopped")
+  } finally {
+    run("./bin/wf", "stop")
+    rmSync(root, { recursive: true, force: true })
+  }
+}, 15000)
 
 test("CLI submits the file to Jev despite legacy receipts and replays without model access", () => {
   const { root, run, state, env } = workspace()
@@ -65,8 +134,9 @@ test("CLI submits the file to Jev despite legacy receipts and replays without mo
     expect(rejected.exitCode).not.toBe(0)
     expect(rejected.stdout.toString()).toBe("")
     expect(rejected.stderr.toString()).toBe("Requirements may conflict.\n")
-    expect(JSON.parse(run("./bin/wf", "list").stdout.toString()).objectives).toEqual([])
-    const forced = create("override", "--force")
+    expect(JSON.parse(run("./bin/wf", "list", "--json").stdout.toString()).objectives).toEqual([])
+    expect(create("ordinary", "--json").stderr.toString()).toBe("Requirements may conflict.\n")
+    const forced = create("override", "--force", "--json")
     expect(forced.stderr.toString()).toBe("")
     expect(JSON.parse(forced.stdout.toString())).toEqual({
       id: 1, name: "001-test", repository: join(root, "repositories/shop/main"),
@@ -74,7 +144,7 @@ test("CLI submits the file to Jev despite legacy receipts and replays without mo
     })
     writeFileSync(join(root, "opencode"), "#!/bin/sh\nexit 1\n")
     expect(create("another", "--force").stderr.toString()).toContain("unavailable")
-    expect(JSON.parse(create("override", "--force").stdout.toString()).replay).toBe(true)
+    expect(JSON.parse(create("override", "--force", "--json").stdout.toString()).replay).toBe(true)
   } finally {
     run("./bin/wf", "stop")
     rmSync(root, { recursive: true, force: true })
@@ -93,16 +163,16 @@ test("the CLI connects to one local writer; a killed daemon can restart", async 
   try {
     await ready()
     expect(run("./bin/wf", "daemon").exitCode).not.toBe(0)
-    expect(JSON.parse(run("./bin/wf", "status").stdout.toString()).workspace).toBe(root)
+    expect(JSON.parse(run("./bin/wf", "status", "--json").stdout.toString()).workspace).toBe(root)
     expect(run("./bin/wf", "context", "--session", "ses_unknown").stdout.toString()).toBe("")
     // Kill the actual daemon, not just its CLI parent.
-    const { pid } = JSON.parse(run("./bin/wf", "status").stdout.toString())
+    const { pid } = JSON.parse(run("./bin/wf", "status", "--json").stdout.toString())
     expect(pid).toBeGreaterThan(1)
     process.kill(pid, "SIGKILL")
     await daemon.exited
     daemon = start()
     await ready()
-    expect(JSON.parse(run("./bin/wf", "list").stdout.toString()).objectives).toEqual([])
+    expect(JSON.parse(run("./bin/wf", "list", "--json").stdout.toString()).objectives).toEqual([])
   } finally {
     daemon.kill("SIGTERM")
     await daemon.exited
@@ -120,12 +190,12 @@ test("only start clears a persistent stop", () => {
     expect(run("./bin/wf", "list").stderr.toString()).toContain("./bin/wf start")
     expect(run("./bin/wf", "start").exitCode).toBe(0)
     expect(run("./bin/wf", "stop").exitCode).toBe(0)
-    expect(JSON.parse(run("./bin/wf", "status").stdout.toString()).state).toBe("stopped")
+    expect(JSON.parse(run("./bin/wf", "status", "--json").stdout.toString()).state).toBe("stopped")
     expect(run("./bin/wf", "context", "--session", "ses_unknown").stdout.toString()).toBe("")
     expect(run("./bin/wf", "daemon").exitCode).not.toBe(0)
-    expect(run("./bin/wf", "list").stderr.toString()).toContain("./bin/wf start")
+    expect(run("./bin/wf", "list", "--json").stderr.toString()).toContain("./bin/wf start")
     expect(run("./bin/wf", "start").exitCode).toBe(0)
-    expect(JSON.parse(run("./bin/wf", "list").stdout.toString()).objectives).toEqual([])
+    expect(JSON.parse(run("./bin/wf", "list", "--json").stdout.toString()).objectives).toEqual([])
   } finally {
     run("./bin/wf", "stop")
     rmSync(root, { recursive: true, force: true })
@@ -136,7 +206,7 @@ test("concurrent first use detaches one writer without retaining client pipes or
   const { root, env, run } = workspace()
   try {
     const results = await Promise.all(Array.from({ length: 8 }, async () => {
-      const client = Bun.spawn(["./bin/wf", "status"], { cwd: root, env, stdout: "pipe" })
+      const client = Bun.spawn(["./bin/wf", "status", "--json"], { cwd: root, env, stdout: "pipe" })
       const [code, output] = await Promise.all([client.exited, client.stdout.text()])
       expect(code).toBe(0)
       return JSON.parse(output)
@@ -144,7 +214,7 @@ test("concurrent first use detaches one writer without retaining client pipes or
     const { pid, log } = results[0]
     expect(new Set(results.map(r => r.pid)).size).toBe(1)
     expect(readFileSync(`/proc/${pid}/environ`, "utf8")).not.toContain("OPENCODE_SESSION_ID=")
-    expect(JSON.parse(run("./bin/wf", "status").stdout.toString()).pid).toBe(pid)
+    expect(JSON.parse(run("./bin/wf", "status", "--json").stdout.toString()).pid).toBe(pid)
     expect(readFileSync(log, "utf8").match(/Workflow daemon ready/g)).toHaveLength(1)
   } finally {
     run("./bin/wf", "stop")
@@ -233,7 +303,7 @@ esac
     const initial = status()
     appendFileSync(join(root, "src/daemon/supervise.ts"), "\n// launcher update\n")
     install()
-    const list = Bun.spawn(["./bin/wf", "list"], { cwd: root, env, stdout: "pipe" })
+    const list = Bun.spawn(["./bin/wf", "list", "--json"], { cwd: root, env, stdout: "pipe" })
     const draining = status()
     expect(draining.update.pending).toBe("draining")
     expect(draining.pid).toBe(initial.pid)
@@ -301,7 +371,7 @@ test("only clean, committed, compatible workspace versions replace the running p
       return update.available !== broken.update.available && !!update.failed
     })
     expect(status().pid).toBe(before.pid)
-    expect(JSON.parse(run("./bin/wf", "list").stdout.toString()).objectives).toEqual([])
+    expect(JSON.parse(run("./bin/wf", "list", "--json").stdout.toString()).objectives).toEqual([])
 
     process.kill(before.pid, "SIGKILL")
     await until(() => readFileSync(before.log, "utf8").match(/Workflow daemon ready/g)?.length === 2)
@@ -348,7 +418,7 @@ exec "${Bun.which("git")}" "$@"
     expect(run("./bin/wf", "help").exitCode).toBe(0)
     expect(readFileSync(trace, "utf8")).toBe("")
     expect(starts()).toBe(1)
-    const list = JSON.parse(run("./bin/wf", "list").stdout.toString())
+    const list = JSON.parse(run("./bin/wf", "list", "--json").stdout.toString())
     expect(list.objectives).toEqual([])
     expect(list.servedBy).not.toBe(before.pid)
     expect(list.servedBy).toBe(status().pid)
@@ -363,7 +433,7 @@ exec "${Bun.which("git")}" "$@"
       ["list"], ["status"], ["list"], ["list"],
     ]
     const results = await Promise.all(commands.map(async args => {
-      const client = Bun.spawn(["./bin/wf", ...args], {
+      const client = Bun.spawn(["./bin/wf", ...args, "--json"], {
         cwd: root, env, stdin: Buffer.from("trial input"), stdout: "pipe",
       })
       expect(await client.exited).toBe(0)
@@ -375,7 +445,7 @@ exec "${Bun.which("git")}" "$@"
     expect(results[0].reference).toBe(after.hold.reference)
     expect(results[0].replay).toBeUndefined()
     writeFileSync(join(root, "input"), "trial input")
-    const retry = run("./bin/wf", "hold", "--reason", "trial", "--file", "input", "--request", "once")
+    const retry = run("./bin/wf", "hold", "--reason", "trial", "--file", "input", "--request", "once", "--json")
     expect(JSON.parse(retry.stdout.toString()).replay).toBe(true)
     expect(starts()).toBe(3)
   } finally {

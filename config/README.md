@@ -25,7 +25,7 @@ upgrade from `worktrees/main`.
    hooks, skills and automation for project-specific paths. Put each project's
    selected templates in `templates/<folder>/`. Keep project instructions out
    of shared parent directories and shared OpenCode settings.
-4. Run `./bin/setup`, then `./bin/wf status`. Confirm the running and available
+4. Run `./bin/setup`, then `./bin/wf status --json`. Confirm the running and available
    digests agree and `./bin/wf list` is empty. Start fresh sessions and attach
    the new workspace root.
 
@@ -79,7 +79,8 @@ and serves that same command. OpenCode context calls in initialized workspaces
 also trigger discovery without waiting for adoption. Help and stop skip discovery.
 Idle coordination and crash recovery alone never look for updates.
 Install trusted changes locally as usual. The daemon never fetches or pulls them.
-`./bin/wf status` shows `update.running` and `update.available`: digests of the files and modes
+Text status omits the available digest when it matches the running version.
+`./bin/wf status --json` shows `update.running` and `update.available`: digests of the files and modes
 in `bin/wf` and `src/` (except `*.test.ts` and `tests/`).
 Project commits, guides, templates, local settings and `config/hooks.ts` are outside that version.
 Start with a clean runtime on first use. A workspace without a root Git repository
@@ -110,7 +111,7 @@ After takeover there is no automatic rollback. If the daemon cannot stay up:
    While stopped, start validates a changed clean runtime on a private database copy
    before switching versions. Rejection leaves coordination stopped. Dirty edits
    are ignored and start retries the pinned version.
-3. Check `./bin/wf status` for matching running and available digests and inspect
+3. Check `./bin/wf status --json` for matching running and available digests and inspect
    `./bin/wf list`. If the pinned CLI itself fails, use the corrected checkout's
    `bun src/cli.ts stop` and `bun src/cli.ts start` from the workspace root.
 

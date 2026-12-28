@@ -109,11 +109,11 @@ bun -e '
   }
 ' {.github,config,objectives,templates}/README.md
 trap './bin/wf stop' EXIT
-./bin/wf status > "$tmp/first"
+./bin/wf status --json > "$tmp/first"
 cmp objectives/README.md "$tmp/source/objectives/README.md"
 for guide in {.github,config,objectives,templates}/README.md; do echo edit >> "$guide"; done
 git commit -qam guides
-./bin/wf status > "$tmp/next"
+./bin/wf status --json > "$tmp/next"
 bun -e '
   const [a,b] = await Promise.all(process.argv.slice(1).map(path => Bun.file(path).json()))
   if (!a.update.running || a.update.running !== b.update.available ||
@@ -168,7 +168,7 @@ grep -qx template repositories/shop/new/file
 grep -qx original repositories/shop/main/file
 trap './bin/wf stop' EXIT
 ./bin/wf start
-./bin/wf list | grep -F '"objectives": []'
+./bin/wf list | grep -Fx 'No open objectives.'
 test -f "$old/stopped"
 test -f "$state/current/src/cli.ts"
 git add -A

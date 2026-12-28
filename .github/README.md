@@ -39,6 +39,11 @@ Discuss the outcome and authorize work when ready. Follow progress with
 `./bin/wf list` or open `objectives/` in your editor. Use `./bin/wf stop`
 to pause coordination and `./bin/wf start` to resume.
 
+Commands print concise text. Use `./bin/wf show ID` for the full contract.
+For automation, append `--json` to reads or mutations (for example,
+`./bin/wf show 9 --json`). It changes only the successful result on stdout;
+errors stay on stderr. You can switch formats when retrying the same request.
+
 - [Objectives, decisions and local integration](../objectives/README.md)
 - [Project files in new worktrees](../templates/README.md)
 - [Settings, integration hooks and updates](../config/README.md)

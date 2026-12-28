@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { readFileSync } from "node:fs"
 import { parseArgs } from "node:util"
+import { print } from "./output"
 import { caller, prepareDirectory, root, socket } from "./settings"
 import { connect, control, launch, log, resume, stopped } from "./daemon/control"
 
@@ -25,6 +26,7 @@ hold --reason TEXT | clear-hold REF --evidence TEXT
 retry-cleanup NAME
 report ID --round TOKEN ...         Worker only; follow assignment instructions
 
+Add --json for complete command results. Use show ID for the full contract.
 --repository requires the exact absolute path to repositories/<folder>/main.
 
 Jev automatically checks submitted contracts. Rejections list only the concerns.
@@ -41,11 +43,11 @@ async function run() {
     await control(action)
     if (action === "start") await connect(action)
     const state = action === "stop" ? "stopped" : "running"
-    return console.log(JSON.stringify({ workspace: root, state, log }))
+    return print(action, { workspace: root, state, log }, argv.includes("--json"))
   }
   if (stopped()) {
     if (action === "status")
-      return console.log(JSON.stringify({ workspace: root, state: "stopped", message: resume, log }))
+      return print(action, { workspace: root, state: "stopped", message: resume, log }, argv.includes("--json"))
     throw new Error(resume)
   }
   if (action === "daemon") {
@@ -58,7 +60,8 @@ async function run() {
   ))
     options[key] = { type: "string" }
   for (const key of ["approved", "takeover", "retry", "force"]) options[key] = { type: "boolean" }
-  const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options })
+  if (action !== "context") options.json = { type: "boolean" }
+  const { values: { json, ...values }, positionals } = parseArgs({ args: argv, allowPositionals: true, options })
   if (positionals.length > 1) throw new Error("Unexpected positional arguments; see ./bin/wf help")
   const args = Object.fromEntries(Object.entries(values).map(([k, v]) => [k, String(v)]))
   if (args.received !== undefined && (action !== "context" || !/^[1-9]\d*$/.test(args.received)))
@@ -83,7 +86,7 @@ async function run() {
   const { result, error } = await response.json()
   if (!response.ok) throw new Error(error ?? "Daemon rejected request")
   if (action === "context") process.stdout.write(result)
-  else console.log(JSON.stringify(result, null, 2))
+  else print(action, result, json === true)
 }
 
 run().catch((error) => {
