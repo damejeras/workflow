@@ -3,7 +3,7 @@ set -euo pipefail
 
 if [[ ${1-} == --help || ${1-} == -h ]]; then
     echo 'Usage: ./bin/setup
-Register template distribution for new worktrees of the project at worktrees/main.
+Register template distribution for new worktrees under repositories/<folder>/.
 Create local skills and objective directories. See config/README.md for upgrades.'
     exit 0
 fi
@@ -20,54 +20,53 @@ for dir in config config/skills objectives objectives/{queued,active,blocked}; d
     fi
 done
 
-if [[ -L worktrees || -L worktrees/main || -L worktrees/main/.git || -f worktrees/main/.git ]]; then
-    echo 'Setup needs an ordinary checkout at worktrees/main with its own .git directory.' >&2
-    exit 1
-fi
-
-if [[ ! -d worktrees/main/.git ]]; then
+shopt -s nullglob dotglob
+projects=(repositories/*/main)
+if (( ! ${#projects[@]} )); then
     cat >&2 <<'EOF'
-No project repository found at worktrees/main.
-
-From the workspace root, choose the command that fits your project.
-
-  New project       git init worktrees/main
-  Remote project    git clone <url> worktrees/main
-
-For an existing project, place the whole checkout at worktrees/main,
-including its .git directory.
-
-Once the project is in place, rerun ./bin/setup.
+Expected an ordinary Git checkout at repositories/<folder>/main.
+For example:
+  git init repositories/shop/main
+  git clone <url> repositories/shop/main
+Then rerun ./bin/setup.
 EOF
     exit 1
 fi
 
-cd worktrees/main
-if [[ $(git rev-parse --show-toplevel) != "$PWD" ]]; then
-    echo 'Expected worktrees/main to be the project root.' >&2
-    exit 1
-fi
-
-# A named hook leaves the project's own hooks and core.hooksPath alone.
 command=$(git rev-parse --sq-quote "$hook")
-previous=$(git rev-parse --sq-quote "$workspace/.workflow/hooks/post-checkout")
-if { existing=$(git config --local --get-all hook.workflow-templates.command) &&
-     [[ $existing != "$command" && $existing != "$previous" ]]; } ||
-   { event=$(git config --local --get-all hook.workflow-templates.event) &&
-     [[ $event != post-checkout ]]; }; then
-    echo 'Inspect custom hook.workflow-templates settings before setup.' >&2
-    exit 1
-fi
-if ! git -c hook.workflow-templates.command="$command" \
-         -c hook.workflow-templates.event=post-checkout \
-         hook list post-checkout | grep -Fx workflow-templates >/dev/null; then
-    echo 'Setup requires Git with named hook support (2.54 or newer).' >&2
-    exit 1
-fi
-(cd "$workspace" && bun src/setup.ts)
-git config --local hook.workflow-templates.command "$command"
-git config --local hook.workflow-templates.event post-checkout
+check_project() (
+    if [[ -L repositories || -L ${1%/main} || -L $1 || -L $1/.git || ! -d $1/.git ]]; then
+        echo "Expected an ordinary checkout with its own .git directory at $1" >&2
+        exit 1
+    fi
+    cd -- "$1"
+    if [[ $(git rev-parse --show-toplevel) != "$PWD" ||
+          $(git rev-parse --path-format=absolute --git-common-dir) != "$PWD/.git" ]]; then
+        echo "Expected $1 to be the project root." >&2
+        exit 1
+    fi
 
-cd "$workspace"
+    # A named hook leaves the project's own hooks and core.hooksPath alone.
+    if { existing=$(git config --local --get-all hook.workflow-templates.command) &&
+         [[ $existing != "$command" ]]; } ||
+       { event=$(git config --local --get-all hook.workflow-templates.event) &&
+         [[ $event != post-checkout ]]; }; then
+        echo 'Inspect custom hook.workflow-templates settings before setup.' >&2
+        exit 1
+    fi
+    if ! git -c hook.workflow-templates.command="$command" \
+             -c hook.workflow-templates.event=post-checkout \
+             hook list post-checkout | grep -Fx workflow-templates >/dev/null; then
+        echo 'Setup requires Git with named hook support (2.54 or newer).' >&2
+        exit 1
+    fi
+)
+
+for project in "${projects[@]}"; do check_project "$project"; done
+bun src/setup.ts
+for project in "${projects[@]}"; do
+    git -C "$project" config --local hook.workflow-templates.command "$command"
+    git -C "$project" config --local hook.workflow-templates.event post-checkout
+done
 mkdir -p objectives/{queued,active,blocked} config/skills
-echo 'Workflow installed. Create worktrees from worktrees/main.'
+echo 'Workflow installed for all project checkouts.'

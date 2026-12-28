@@ -21,7 +21,7 @@ export function lock(name: string, seconds = 0) {
 }
 
 export function configure() {
-  if (!existsSync(`${root}/worktrees/main/.git`))
+  if (!existsSync(`${root}/repositories`))
     throw new Error("Run ./bin/setup with a project first")
   return settings()
 }

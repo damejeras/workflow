@@ -16,16 +16,15 @@ export class Store {
         db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version
       const shape = (db: Database) =>
         JSON.stringify(db.query("SELECT type,name,sql FROM sqlite_schema ORDER BY type,name").all())
-      const legacy = shape(expected)
       expected.exec(events)
       if (version(this.db) !== 0 || version(expected) !== 0)
         throw new Error("Unsupported workflow state version; expected 0")
       const actual = shape(this.db)
-      if (actual !== "[]" && actual !== legacy && actual !== shape(expected))
+      if (actual !== "[]" && actual !== shape(expected))
         throw new Error("Incompatible workflow state schema")
-      if (actual === "[]" || actual === legacy)
+      if (actual === "[]")
         this.db.transaction(() => {
-          if (actual === "[]") this.db.exec(schema)
+          this.db.exec(schema)
           this.db.exec(events)
         })()
       this.db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000")
@@ -87,9 +86,9 @@ export class Store {
 
   close(o: Objective, text: string, cleanupCommit?: string) {
     if (o.phase !== "withdrawing") this.notify(o.id, o.phase === "landing" ? "integrated" : "satisfied")
-    this.db.run("INSERT INTO accounts VALUES (?,?)", [o.id, `${o.name}: ${text}`])
+    this.db.run("INSERT INTO accounts VALUES (?,?)", [o.id, `${o.name} (${o.repository}): ${text}`])
     if (cleanupCommit)
-      this.db.run("INSERT INTO cleanup(name,commit_id) VALUES (?,?)", [o.name, cleanupCommit])
+      this.db.run("INSERT INTO cleanup(name,repository,commit_id) VALUES (?,?,?)", [o.name, o.repository, cleanupCommit])
     for (const waiting of this.list()) {
       if (!waiting.dependsOn.includes(o.id)) continue
       waiting.dependsOn = waiting.dependsOn.filter((id) => id !== o.id)

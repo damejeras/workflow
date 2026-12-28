@@ -2,7 +2,7 @@ import {
   chmodSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync,
 } from "node:fs"
 import { rm } from "node:fs/promises"
-import { dirname, join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 
 function ensure(ok: unknown, message: string): asserts ok {
   if (!ok) throw new Error(message)
@@ -67,12 +67,14 @@ export async function execute(stdin: number | "ignore", cwd: string, ...args: st
   return out.replace(/\n$/, "")
 }
 
-export function gitProject(root: string, owner: number | "ignore" = "ignore") {
+export function gitProject(root: string, main: string, owner: number | "ignore" = "ignore") {
   const git = (cwd: string, ...args: string[]) => execute("ignore", cwd, ...args)
   const workspace = realpathSync(root)
-  const trees = join(workspace, "worktrees")
-  const main = join(trees, "main")
+  const trees = dirname(main)
   const common = join(main, ".git")
+  ensure(main === join(workspace, "repositories", basename(trees), "main") &&
+    dirname(trees) === join(workspace, "repositories"),
+    "Expected --repository to be the exact absolute path to repositories/<folder>/main")
   const target = join(common, "objective-primary")
   const run = (...args: string[]) => git(main, ...args)
   const noHooks = ["-c", "core.hooksPath=/dev/null"]
@@ -168,12 +170,17 @@ export function gitProject(root: string, owner: number | "ignore" = "ignore") {
     return local("rev-parse", "--verify", "HEAD^{commit}")
   }
 
-  async function primary() {
-    ensure(
-      realpathSync(common) === common && stat(common)?.isDirectory(),
-      `Expected ordinary checkout at ${main}`,
+  async function checkout() {
+    ensure(stat(common)?.isDirectory() && realpathSync(common) === common,
+      `Expected ordinary checkout at ${main}`)
+    const paths = await run(
+      "rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir",
     )
-    ensure((await run("rev-parse", "--show-toplevel")) === main, `Wrong project root: ${main}`)
+    ensure(paths === [main, common, common].join("\n"), `Wrong project root: ${main}`)
+  }
+
+  async function primary() {
+    await checkout()
     ensure(!stat(join(common, "info/grafts")), `Remove Git history grafts before integration: ${common}`)
     if (!stat(target)) {
       const branch = await run("symbolic-ref", "--no-recurse", "HEAD")
@@ -381,5 +388,5 @@ export function gitProject(root: string, owner: number | "ignore" = "ignore") {
     unlinkSync(w.receipt)
   }
 
-  return { primary, prepare, resume, verify, land, cleanup }
+  return { checkout, primary, prepare, resume, verify, land, cleanup }
 }

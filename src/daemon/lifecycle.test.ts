@@ -37,7 +37,7 @@ async function fixture() {
   const root = mkdtempSync(join(tmpdir(), "workflow-test-"))
   mkdirSync(join(root, "config"))
   roots.push(root)
-  const primary = join(root, "worktrees/main")
+  const primary = join(root, "repositories/shop/main")
   git(root, "init", "-q", "-b", "main", primary)
   git(primary, "config", "user.email", "test@example.invalid")
   git(primary, "config", "user.name", "Test")
@@ -83,17 +83,20 @@ async function fixture() {
       return scores
     },
   }
-  const service = () =>
-    new Service(
-      new Coordinator(root, new Store(database), config, gitProject(root), sessions),
+  const service = () => {
+    const project = gitProject(root, primary)
+    const git = (repository: string) => repository === primary ? project : gitProject(root, repository)
+    return new Service(
+      new Coordinator(root, new Store(database), config, git, sessions),
       text => jev.ask(text),
     )
+  }
   let api = service()
   function request(action: string, target = "", args: Record<string, string> = {}, session = A) {
     return api.handle({ action, target, session, args: { request: token(), ...args } })
   }
   for (const session of [A, B]) await request("attach", "", { authorized: "owner" }, session)
-  const create = { request: "first", title: "Order retries", contract, authorized: "owner" }
+  const create = { repository: primary, request: "first", title: "Order retries", contract, authorized: "owner" }
   await request("create", "", create)
   const tick = async () => {
     await api.engine.tick()
@@ -127,6 +130,98 @@ async function fixture() {
   }
 }
 
+test("even one repository needs an exact ordinary primary path before evaluation", async () => {
+  const t = await fixture()
+  await t.tick()
+  const { repository, ...args } = t.create
+  const folder = join(t.root, "repositories")
+  symlinkSync("shop", join(folder, "alias"))
+  git(repository, "worktree", "add", "-qb", "linked", join(folder, "linked/main"))
+  git(t.root, "init", "-q", "outside/main")
+  let calls = 0
+  t.jev.ask = async () => { calls++; return passing() }
+  for (const path of [
+    undefined, "repositories/shop/main", `${repository}/`, `${repository}/../main`,
+    join(folder, "alias/main"), join(folder, "missing/main"), join(t.root, "outside/main"),
+    join(folder, "shop", t.current().name), join(folder, "linked/main"),
+  ]) {
+    await expect(t.request("create", "", {
+      ...args, request: "invalid", ...(path === undefined ? {} : { repository: path }),
+    })).rejects.toThrow()
+  }
+  expect(calls).toBe(0)
+  expect(t.api.engine.store.list()).toHaveLength(1)
+  await expect(t.request("revise", "1", { ...args, repository, revision: "1" })).rejects.toThrow("fixed")
+})
+
+test("a blocked landing fences only its repository across restart, reassessment and cleanup", async () => {
+  const t = await fixture()
+  const events = recordIntegrations(t.root)
+  const folder = join(t.root, "repositories", "billing service")
+  const repository = join(folder, "main")
+  git(t.root, "init", "-qb", "trunk", repository)
+  git(repository, "config", "user.email", "test@example.invalid")
+  git(repository, "config", "user.name", "Test")
+  git(repository, "commit", "-qm", "billing", "--allow-empty")
+  const billing = await t.request("create", "", { ...t.create, request: "billing", repository })
+  expect(billing.id).toBe(2)
+  expect(billing.repository).toBe(repository)
+  await t.request("create", "", { ...t.create, request: "more-shop" })
+  await t.request("create", "", { ...t.create, request: "ordered", after: "2" })
+  const get = (id: number) => t.api.engine.store.get(id)!
+  const path = (id: number) => join(get(id).repository, "..", get(id).name)
+  const approve = async (id: number) => {
+    const o = get(id)
+    git(path(id), "commit", "-qm", `change ${id}`, "--allow-empty")
+    const commit = git(path(id), "rev-parse", "HEAD")
+    await t.request("report", String(id), {
+      approved: "true", round: o.round, base: o.base!, commit, evidence: "checks", account: "done",
+    }, o.worker)
+    return commit
+  }
+  await t.tick()
+  expect(t.peers.size).toBe(6)
+  expect((await t.request("show", "2")).repository).toBe(repository)
+  const shop = path(1)
+  const worker = path(2)
+  // An ignored primary file collides only at the fast-forward.
+  writeFileSync(join(t.primary, ".git/info/exclude"), "/private\n")
+  writeFileSync(join(t.primary, "private"), "preserve")
+  writeFileSync(join(shop, "private"), "candidate")
+  git(shop, "add", "-f", "private")
+  const candidate = await approve(1)
+  await t.tick()
+  expect(get(1).phase).toBe("landing")
+  expect(get(1).intervention).toBeDefined()
+  await approve(3)
+  const previous = get(2)
+  await approve(2)
+  git(repository, "commit", "-qm", "advanced", "--allow-empty")
+  const latest = git(repository, "rev-parse", "HEAD")
+  t.restart()
+  await t.tick()
+  await t.tick()
+  expect(get(2).round).not.toBe(previous.round)
+  expect(get(2).base).toBe(latest)
+  expect(get(2).reviewer).toBe(previous.reviewer)
+  expect(get(2).assessment).toBeUndefined()
+  git(worker, "reset", "--hard", latest)
+  const landed = await approve(2)
+  await t.tick()
+  expect(git(repository, "rev-parse", "HEAD")).toBe(landed)
+  expect(events().map(e => e.primary)).toEqual([repository])
+  expect(get(4).commissioned).toBeUndefined()
+  expect(existsSync(worker)).toBe(true)
+  t.restart()
+  await t.tick()
+  expect(existsSync(worker)).toBe(false)
+  expect(get(4).commissioned).toBe(true)
+  expect(get(3).phase).toBe("assess")
+  expect(git(shop, "rev-parse", "HEAD")).toBe(candidate)
+  expect(git(t.primary, "rev-parse", "HEAD")).toBe(t.base)
+  expect((await t.request("list")).accounts[0].text).toContain(repository)
+}, 15000)
+
 test("both peers start with visible project templates; verification needs the reviewed tree", async () => {
   const t = await fixture()
   const file = "AGENTS.md"
@@ -136,9 +231,9 @@ test("both peers start with visible project templates; verification needs the re
   const base = git(t.primary, "rev-parse", "HEAD")
   for (const name of ["src/hooks", "src/setup.ts", "bin"])
     cpSync(join(import.meta.dir, "../..", name), join(t.root, name), { recursive: true })
-  mkdirSync(join(t.root, "templates"))
-  writeFileSync(join(t.root, "templates", file), "local")
-  writeFileSync(join(t.root, "templates/new"), "new")
+  mkdirSync(join(t.root, "templates/shop"), { recursive: true })
+  writeFileSync(join(t.root, "templates/shop", file), "local")
+  writeFileSync(join(t.root, "templates/shop/new"), "new")
   expect(Bun.spawnSync(["./bin/setup"], { cwd: t.root }).exitCode).toBe(0)
   const ensure = t.sessions.ensure
   t.sessions.ensure = async input => {
@@ -149,9 +244,9 @@ test("both peers start with visible project templates; verification needs the re
   await t.tick()
   expect(t.messages.size).toBe(2)
   const name = t.current().name
-  const project = gitProject(t.root)
+  const project = gitProject(t.root, t.primary)
   const worker = await project.prepare(name, base)
-  writeFileSync(join(t.root, "templates", file), "later")
+  writeFileSync(join(t.root, "templates/shop", file), "later")
   expect(await project.resume(name)).toBe(worker)
   expect(readFileSync(join(worker, file), "utf8")).toBe("local")
   writeFileSync(join(worker, "new"), "mine")
@@ -204,7 +299,7 @@ test("a rejected hook leaves integration intact and a project hook cannot opt in
       }
       await t.tick()
       const o = t.api.engine.store.get(id)!
-      const worker = join(t.root, "worktrees", o.name)
+      const worker = join(t.root, "repositories/shop", o.name)
       const marker = join(t.root, "unsafe")
       mkdirSync(join(worker, "config"), { recursive: true })
       writeFileSync(join(worker, "config/hooks.ts"), `await Bun.write(${JSON.stringify(marker)}, "${id}")`)
@@ -428,7 +523,7 @@ test("release holds survive restart and landing recovers after Git succeeded bef
   const t = await fixture()
   const events = recordIntegrations(t.root)
   await t.tick()
-  const worker = join(t.root, "worktrees", t.current().name)
+  const worker = join(t.root, "repositories/shop", t.current().name)
   writeFileSync(join(worker, "result"), "verified")
   git(worker, "add", "result")
   git(worker, "commit", "-qm", "Keep one charge")
@@ -440,9 +535,9 @@ test("release holds survive restart and landing recovers after Git succeeded bef
   await t.tick()
   expect(git(t.primary, "rev-parse", "HEAD")).toBe(t.base)
   await t.request("clear-hold", hold.reference, { evidence: "verified fix" })
-  const engine = t.api.engine
-  const land = engine.git.land
-  engine.git.land = async (...args) => {
+  const project = t.api.engine.git(t.primary)
+  const land = project.land
+  project.land = async (...args) => {
     await expect(t.request("hold", "", { reason: "test" })).rejects.toThrow("integration")
     await land(...args)
     throw new Error("lost response")
@@ -481,7 +576,7 @@ test("integration survives subscription cleanup, restart and ambiguous wake admi
   await t.request("attach", "", { authorized: "owner" }, other)
   await t.request("subscribe", "1", {}, B)
   await t.tick()
-  const path = join(t.root, "worktrees", t.current().name)
+  const path = join(t.root, "repositories/shop", t.current().name)
   git(path, "commit", "-qm", "deliver", "--allow-empty")
   const commit = git(path, "rev-parse", "HEAD")
   await t.report({ approved: "true", base: t.base, commit, evidence: "checks", account: "private summary" })
@@ -592,7 +687,7 @@ test("a moved primary requires the original pair to reassess without losing loca
   const events = recordIntegrations(t.root)
   await t.tick()
   const o = t.current()
-  const path = join(t.root, "worktrees", o.name)
+  const path = join(t.root, "repositories/shop", o.name)
   git(path, "commit", "--allow-empty", "-qm", "candidate")
   const commit = git(path, "rev-parse", "HEAD")
   await t.report({ approved: "true", base: t.base, commit, evidence: "tests", account: "done" })
@@ -650,7 +745,7 @@ test("a legacy check is neither assigned nor run when integrating an approved co
   await t.tick()
   expect(t.messages.size).toBe(2)
   for (const text of t.messages.values()) expect(text).not.toContain(marker)
-  const path = join(t.root, "worktrees", t.current().name)
+  const path = join(t.root, "repositories/shop", t.current().name)
   git(path, "commit", "-qm", "approved", "--allow-empty")
   const commit = git(path, "rev-parse", "HEAD")
   const report = { base: t.base, commit, evidence: "tests", account: "done" }
@@ -667,7 +762,7 @@ test("a dirty checkout returns the change to its pair; only the landed assignmen
   const events = recordIntegrations(t.root)
   await t.tick()
   const o = t.current()
-  const path = join(t.root, "worktrees", o.name)
+  const path = join(t.root, "repositories/shop", o.name)
   git(path, "commit", "-qm", "test", "--allow-empty")
   const commit = git(path, "rev-parse", "HEAD")
   const report = { approved: "true", base: t.base, commit, evidence: "e", account: "changed" }
@@ -683,7 +778,7 @@ test("a dirty checkout returns the change to its pair; only the landed assignmen
   await t.report(report)
   await t.tick()
   expect(t.current()).toBeUndefined()
-  const other = join(t.root, "worktrees", "other")
+  const other = join(t.root, "repositories/shop", "other")
   git(t.primary, "worktree", "add", "-b", "other", other, commit)
   writeFileSync(join(other, "private"), "keep")
   symlinkSync(other, join(path, "link"))
@@ -697,11 +792,13 @@ test("a dirty checkout returns the change to its pair; only the landed assignmen
   writeFileSync(join(path, "result"), "unstaged")
   git(t.primary, "worktree", "lock", path)
   await t.tick()
-  expect((await t.request("list")).cleanup[0].error).toContain("locked")
+  const [cleanup] = (await t.request("list")).cleanup
+  expect(cleanup.repository).toBe(t.primary)
+  expect(cleanup.error).toContain("locked")
   await t.request("ack", "1", { shown: "user acknowledged" })
   t.restart()
   git(t.primary, "worktree", "unlock", path)
-  await t.request("retry-cleanup", o.name)
+  expect((await t.request("retry-cleanup", o.name)).repository).toBe(t.primary)
   await t.tick()
   expect((await t.request("list")).cleanup).toEqual([])
   expect(existsSync(path)).toBe(false)
@@ -714,13 +811,13 @@ test("a dirty checkout returns the change to its pair; only the landed assignmen
 test("owner withdrawal fences a verification result that arrives after cancellation", async () => {
   const t = await fixture()
   await t.tick()
-  const path = join(t.root, "worktrees", t.current().name)
+  const path = join(t.root, "repositories/shop", t.current().name)
   git(path, "commit", "-qm", "will cancel", "--allow-empty")
   const commit = git(path, "rev-parse", "HEAD")
   await t.report({ approved: "true", base: t.base, commit, evidence: "e", account: "changed" })
-  const engine = t.api.engine
-  const verify = engine.git.verify
-  engine.git.verify = async (...args) => {
+  const project = t.api.engine.git(t.primary)
+  const verify = project.verify
+  project.verify = async (...args) => {
     await verify(...args)
     await t.request("withdraw", "1", { revision: "1", authorized: "cancel this" })
   }

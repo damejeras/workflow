@@ -15,7 +15,7 @@ function workspace() {
   for (const name of ["bin", "src"])
     cpSync(join(source, name), join(root, name), { recursive: true })
   const run = (...args: string[]) => Bun.spawnSync(args, { cwd: root, env, timeout: 3000 })
-  expect(run("git", "init", "-q", "worktrees/main").exitCode).toBe(0)
+  expect(run("git", "init", "-q", "repositories/shop/main").exitCode).toBe(0)
   mkdirSync(join(root, "config"))
 
   function git(...args: string[]) {
@@ -56,7 +56,7 @@ test("CLI submits the file to Jev despite legacy receipts and replays without mo
       const answers = questions.map(({ name, type }) => ({ name, type, probability: 0.85 }))
       console.log(JSON.stringify({data: {answers}}))
     `, { mode: 0o755 })
-    const create = (...flags: string[]) => run("./bin/wf", "create", "--file", "contract",
+    const create = (...flags: string[]) => run("./bin/wf", "create", "--repository", join(root, "repositories/shop/main"), "--file", "contract",
       "--title", "test", "--authorized", "owner", "--request", ...flags)
     const rejected = create("ordinary")
     expect(rejected.exitCode).not.toBe(0)
@@ -151,7 +151,7 @@ test("root context starts recovery; a crash after merge closes once without anot
     await gate.promise
     return new Response()
   } })
-  const main = join(root, "worktrees/main")
+  const main = join(root, "repositories/shop/main")
   function git(cwd: string, ...args: string[]) {
     const result = run("git", "-C", cwd, ...args)
     if (result.exitCode) throw new Error(result.stderr.toString())
@@ -165,13 +165,13 @@ test("root context starts recovery; a crash after merge closes once without anot
     git(main, "commit", "-qm", "base", "--allow-empty")
     const base = git(main, "rev-parse", "HEAD")
     const name = "001-change"
-    const worker = await gitProject(root).prepare(name, base)
+    const worker = await gitProject(root, main).prepare(name, base)
     writeFileSync(join(worker, "result"), "done")
     git(worker, "add", "result")
     git(worker, "commit", "-qm", "deliver")
     const commit = git(worker, "rev-parse", "HEAD")
     store.create({
-      name, title: "change", contract: "deliver", revision: 1, origin: "ses_owner",
+      name, repository: main, title: "change", contract: "deliver", revision: 1, origin: "ses_owner",
       worker: "ses_worker", reviewer: "ses_reviewer", workerModel: "a/gpt", reviewerModel: "b/opus",
       phase: "landing", dependsOn: [], base, checkoutBase: base, commissioned: true,
       assessment: { commit, base, evidence: "verified", account: "changed" },
@@ -267,7 +267,7 @@ test("only clean, committed, compatible workspace versions replace the running p
     commit()
     const before = status()
     const original = before.update.running
-    git("-C", "worktrees/main", "commit", "-qm", "project", "--allow-empty")
+    git("-C", "repositories/shop/main", "commit", "-qm", "project", "--allow-empty")
     appendFileSync(file("daemon/supervise.ts"), "\n// new launcher\n")
     git("add", "src/daemon/supervise.ts")
     await until(() => status().update.pending === "dirty")
@@ -481,21 +481,18 @@ test("unsupported stored formats are refused without changing existing data", ()
   }
 })
 
-test("an exact pre-event database upgrades in place and partial event schemas fail closed", () => {
+test("incomplete or modified schemas fail closed", () => {
   const root = mkdtempSync(join(tmpdir(), "upgrade-"))
   try {
     const path = join(root, "workflow.sqlite")
-    const legacy = new Database(path)
-    legacy.exec(readFileSync(join(import.meta.dir, "../storage/schema.sql"), "utf8"))
-    legacy.exec("INSERT INTO orchestrators(session) VALUES ('ses_owner'); INSERT INTO accounts VALUES (1,'pending')")
-    legacy.close()
-    const store = new Store(path)
-    expect(store.registered("ses_owner")).toBe(true)
-    expect(store.accounts()).toEqual([{ objective: 1, text: "pending" }])
-    expect(store.db.query("SELECT * FROM events").all()).toEqual([])
+    const db = new Database(path)
+    db.exec(readFileSync(join(import.meta.dir, "../storage/schema.sql"), "utf8"))
+    db.close()
+    expect(() => new Store(path)).toThrow("schema")
+    const store = new Store(join(root, "modified.sqlite"))
     store.db.exec("ALTER TABLE events ADD COLUMN future")
     store.db.close()
-    expect(() => new Store(path)).toThrow("schema")
+    expect(() => new Store(join(root, "modified.sqlite"))).toThrow("schema")
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

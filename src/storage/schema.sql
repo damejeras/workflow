@@ -1,6 +1,7 @@
 CREATE TABLE IF NOT EXISTS objectives (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  body TEXT NOT NULL CHECK (json_valid(body) AND json_extract(body, '$.phase') IS NOT NULL)
+  body TEXT NOT NULL CHECK (json_valid(body) AND json_extract(body, '$.phase') IS NOT NULL
+    AND json_type(body, '$.repository') IS 'text')
 );
 CREATE TABLE IF NOT EXISTS orchestrators (
   session TEXT PRIMARY KEY,
@@ -29,6 +30,7 @@ CREATE TABLE IF NOT EXISTS accounts (
 );
 CREATE TABLE IF NOT EXISTS cleanup (
   name TEXT PRIMARY KEY,
+  repository TEXT NOT NULL,
   commit_id TEXT NOT NULL,
   error TEXT
 );

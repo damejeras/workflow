@@ -2,10 +2,11 @@
 
 Discuss a change with an OpenCode orchestrator, then authorize an independent worker
 and reviewer. They choose and run tests under your project’s engineering standards.
-The daemon verifies the approved Git revision and integrates locally. Your project
-has its own Git history in `worktrees/main/`.
+The daemon verifies the approved Git revision and integrates locally. Each project
+has its own Git history in `repositories/<folder>/main/`. One daemon manages
+the workspace queue and assigns IDs across repositories.
 
-**Already installed?** [Upgrade before checking out this version](../config/README.md#upgrade).
+**Already installed?** [Drain old work and start fresh](../config/README.md#upgrade).
 Save any local files that overlap the new guides or source directories.
 
 ## Install
@@ -18,14 +19,17 @@ Clone this repository as your workspace and run from its root:
 
 ```sh
 ./bin/test
-git clone <project-url> worktrees/main   # ordinary checkout with an initial commit
+git clone <project-url> repositories/shop/main   # ordinary checkout with an initial commit
+# Optional second project:
+git clone <another-url> repositories/pay/main
 ./bin/setup
 ./bin/wf help
 ```
 
+The same layout applies to one project. Rerun `./bin/setup` after adding repositories.
 Review the optional [settings](../config/README.md#settings).
 Run `./bin/wf status` to start coordination. Never run `git clean` in the
-workspace root: ignored files include the entire project.
+workspace root: ignored files include all projects.
 
 ## Get started
 

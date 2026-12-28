@@ -19,6 +19,7 @@ export function create(store: Store, c: Command, config: Config) {
   const o = store.create({
     title,
     name: "",
+    repository: args.repository,
     contract,
     origin: session,
     dependsOn,
@@ -38,7 +39,7 @@ export function create(store: Store, c: Command, config: Config) {
   o.name = `${String(o.id).padStart(3, "0")}-${slug}`
   store.save(o)
   store.subscribe(session, o.id)
-  return { id: o.id, name: o.name, worker: o.worker, reviewer: o.reviewer, state: "queued" }
+  return { id: o.id, name: o.name, repository: o.repository, worker: o.worker, reviewer: o.reviewer, state: "queued" }
 }
 
 export function revise(store: Store, c: Command) {

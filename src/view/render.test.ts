@@ -9,6 +9,7 @@ import { render, type ObjectiveView } from "./render"
 
 const order: ObjectiveView = {
   id: 11,
+  repository: "/ws/repositories/shop/main",
   name: "011-order-idempotency",
   title: "Order retries",
   contract: "## Desired outcome\n\nA retry creates **one** charge.",
@@ -44,7 +45,7 @@ test("a decision stays visible through handoff and disappears on resumption", ()
   for (const fact of [
     "# Order retries", "Can a token expire?", "ses_owner", "10:15 UTC",
     "Keep it for a day.", blocked.progress, order.contract,
-    "worktrees/011-order-idempotency", "objective/011-order-idempotency",
+    "/ws/repositories/shop/011-order-idempotency", "objective/011-order-idempotency",
   ]) expect(text).toContain(fact)
 
   render(root, [{ ...order, state: "active", progress: "Tests passed." }])

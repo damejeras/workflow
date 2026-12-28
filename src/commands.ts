@@ -86,9 +86,11 @@ function change(store: Store, c: Command, config: Config) {
       return { cleared: target, evidence: args.evidence }
     }
     case "retry-cleanup": {
-      if (!db.run("UPDATE cleanup SET error=NULL WHERE name=?", [target]).changes)
-        throw new Error("Unknown cleanup")
-      return { name: target }
+      const row = db.query<{ repository: string }, [string]>(
+        "UPDATE cleanup SET error=NULL WHERE name=? RETURNING repository",
+      ).get(target)
+      if (!row) throw new Error("Unknown cleanup")
+      return { name: target, repository: row.repository }
     }
     default:
       throw new Error(`Unknown operation: ${action}`)

@@ -34,7 +34,7 @@ function serve() {
     console.error("Workflow storage unavailable", error)
     process.exit(78)
   }
-  const engine = new Coordinator(root, store, config, gitProject(root, owner), openCode, stopped)
+  const engine = new Coordinator(root, store, config, repository => gitProject(root, repository, owner), openCode, stopped)
   const service = new Service(engine)
   const updates = new Updates(store.db)
   service.publish()

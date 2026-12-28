@@ -10,6 +10,7 @@ const states = ["queued", "active", "blocked"] as const
 export type ObjectiveView = {
   id: number
   name: string
+  repository: string
   title: string
   contract: string
   state: typeof states[number]
@@ -25,8 +26,8 @@ function marker(name: string) {
 }
 
 function markdown(o: ObjectiveView) {
-  const assignment = `**Checkout:** \`worktrees/${o.name}\` · **Branch:** \`objective/${o.name}\``
-  const sections = [`# ${o.title}`]
+  const assignment = `**Checkout:** \`${join(dirname(o.repository), o.name)}\` · **Branch:** \`objective/${o.name}\``
+  const sections = [`# ${o.title}`, `**Primary:** \`${o.repository}\``]
 
   switch (o.state) {
     case "queued":

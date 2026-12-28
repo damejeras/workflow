@@ -28,6 +28,8 @@ export class Service {
   async handle(c: Command) {
     const { store, root, sessions, config, busy } = this.engine
     const { action, target, session, args } = c
+    if (action !== "create" && args.repository !== undefined)
+      throw new Error("--repository is fixed at creation")
     if (action === "context") {
       if (args.received !== undefined) {
         store.db.run(
@@ -65,6 +67,8 @@ export class Service {
       if (!store.registered(session)) throw new Error("Attach this owner-facing session first")
       const contract = requireText(args.contract, "--file")
       try {
+        if (action === "create")
+          await this.engine.git(requireText(args.repository, "--repository")).checkout()
         const answers = await evaluate(contract, config.evaluator, this.ask)
         if (args.force !== "true") checkQuality(answers, config.jevThreshold)
       } catch (error) {
@@ -74,7 +78,7 @@ export class Service {
         throw error
       }
     }
-    if (this.engine.landing && ["hold", "clear-hold"].includes(action))
+    if (this.engine.landing.size && ["hold", "clear-hold"].includes(action))
       throw new Error("Local integration in progress; retry after it finishes")
     const changingAssessment =
       ["withdraw", "revise"].includes(action) && store.get(Number(target))?.phase === "assess"

@@ -29,5 +29,5 @@ export function report(store: Store, c: Command) {
   o.updated = store.now()
   o.retryAt = o.failure = o.outageSince = undefined
   store.save(o)
-  return { id: o.id, accepted: true }
+  return { id: o.id, repository: o.repository, accepted: true }
 }

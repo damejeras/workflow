@@ -6,6 +6,7 @@ export function overview(store: Store) {
     objectives: store.list().map((o) => ({
       id: o.id,
       name: o.name,
+      repository: o.repository,
       title: o.title,
       revision: o.revision,
       state: state(o),
@@ -14,7 +15,7 @@ export function overview(store: Store) {
     })),
     hold: store.hold(),
     accounts: store.accounts(),
-    cleanup: store.db.query("SELECT name,error FROM cleanup WHERE error IS NOT NULL").all(),
+    cleanup: store.db.query("SELECT name,repository,error FROM cleanup WHERE error IS NOT NULL").all(),
   }
 }
 

@@ -17,6 +17,7 @@ export function describe(o: Objective) {
   return {
     id: o.id,
     name: o.name,
+    repository: o.repository,
     title: o.title,
     contract: o.contract,
     revision: o.revision,

@@ -1,5 +1,5 @@
 import { OpenCodeUnavailable } from "../opencode/client"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { brief, instructions } from "../assignments/brief"
 import { attention, dispatch, token, type Objective } from "../objectives/objective"
 import type { Store } from "../storage/store"
@@ -25,52 +25,66 @@ export interface Sessions {
 
 export class Coordinator {
   busy = new Set<number>()
-  landing = false
+  landing = new Set<string>()
   private waking = new Set<string>()
-  private sweeping = false
+  private sweeping = new Set<string>()
 
   constructor(
     readonly root: string,
     readonly store: Store,
     readonly config: Config,
-    readonly git: ReturnType<typeof gitProject>,
+    readonly git: (repository: string) => ReturnType<typeof gitProject>,
     readonly sessions: Sessions,
     readonly paused = () => false,
   ) {}
 
   // Only the final target check, durable landing intent and merge need serialization.
   async tick() {
-    const rows = this.store.list()
-    const pending = rows.find((o) => o.phase === "landing")
-    const turn = rows
-      .filter((o) => !o.intervention && (o.priorityUntil ?? 0) > this.store.now())
-      .sort((a, b) => a.readySince! - b.readySince!)[0]
-    const ready = rows
-      .filter((o) => !o.intervention && o.phase === "assess" && (o.retryAt ?? 0) <= this.store.now())
-      .sort((a, b) => a.readySince! - b.readySince!)[0]
-    const eligible = pending ?? turn ?? ready
     const jobs: Promise<void>[] = []
-    for (const row of rows) {
-      const o = this.store.get(row.id)
-      if (!o) continue
-      if (this.busy.has(o.id) || o.intervention || (o.retryAt ?? 0) > this.store.now()) continue
-      if (o.phase === "assess" || o.phase === "landing") {
-        if (eligible?.id !== o.id || (this.store.hold() && o.phase !== "landing")) continue
+    const groups = Map.groupBy(this.store.list(), o => o.repository)
+    const cleanup = this.store.db
+      .query<{ repository: string; name: string; commit_id: string }, []>(
+        "SELECT repository,name,commit_id FROM cleanup WHERE error IS NULL",
+      ).all()
+    const queues = Map.groupBy(cleanup, row => row.repository)
+    for (const repository of new Set([...groups.keys(), ...queues.keys()])) {
+      const rows = groups.get(repository) ?? []
+      const eligible = this.next(rows)
+      for (const row of rows) {
+        const o = this.store.get(row.id)
+        if (!o) continue
+        if (this.busy.has(o.id) || o.intervention || (o.retryAt ?? 0) > this.store.now()) continue
+        if (o.phase === "assess" || o.phase === "landing") {
+          if (eligible?.id !== o.id || (this.store.hold() && o.phase !== "landing")) continue
+        }
+        if (o.phase === "provision" && o.dependsOn.some((id) => this.store.get(id))) continue
+        this.busy.add(o.id)
+        jobs.push(
+          this.step(o)
+            .catch((error) => this.failed(o, error))
+            .finally(() => this.busy.delete(o.id)),
+        )
       }
-      if (o.phase === "provision" && o.dependsOn.some((id) => this.store.get(id))) continue
-      this.busy.add(o.id)
-      jobs.push(
-        this.step(o)
-          .catch((error) => this.failed(o, error))
-          .finally(() => this.busy.delete(o.id)),
-      )
+      const queue = queues.get(repository)
+      if (queue && !this.landing.has(repository) && !eligible?.assessment?.commit)
+        jobs.push(this.cleanup(repository, queue))
     }
-    if (!pending && !this.landing && !eligible?.assessment?.commit) jobs.push(this.cleanup())
     await Promise.all(jobs)
     const pendingWakes = this.store.db
       .query<{ session: string }, []>("SELECT DISTINCT session FROM events WHERE accepted=0 AND injected=0")
       .all()
     await Promise.all(pendingWakes.map(({ session }) => this.wake(session)))
+  }
+
+  private next(rows: Objective[]) {
+    const pending = rows.find(o => o.phase === "landing")
+    if (pending) return pending
+    const now = this.store.now()
+    const waiting = rows
+      .filter(o => !o.intervention && o.readySince !== undefined)
+      .sort((a, b) => a.readySince! - b.readySince!)
+    return waiting.find(o => (o.priorityUntil ?? 0) > now) ??
+      waiting.find(o => o.phase === "assess" && (o.retryAt ?? 0) <= now)
   }
 
   private async wake(session: string) {
@@ -163,7 +177,8 @@ export class Coordinator {
   }
 
   private async provision(o: Objective) {
-    o.base = await this.git.primary()
+    const project = this.git(o.repository)
+    o.base = await project.primary()
     if (!o.checkoutBase) {
       o.checkoutBase = o.base
       this.save(o)
@@ -183,9 +198,9 @@ export class Coordinator {
       }
     }
     const directory = o.commissioned
-      ? await this.git.resume(o.name)
-      : await this.git.prepare(o.name, o.checkoutBase!)
-    if (directory !== join(this.root, "worktrees", o.name))
+      ? await project.resume(o.name)
+      : await project.prepare(o.name, o.checkoutBase!)
+    if (directory !== join(dirname(o.repository), o.name))
       throw new Error("Unexpected worktree location")
     for (const role of ["worker", "reviewer"] as const) {
       await this.sessions.ensure({
@@ -272,6 +287,7 @@ export class Coordinator {
   }
 
   private async verify(o: Objective) {
+    const project = this.git(o.repository)
     // The owner can revise or withdraw during assessment. Never let a
     // result for an old assignment overwrite that decision.
     const current = () => {
@@ -279,7 +295,7 @@ export class Coordinator {
       return now?.phase === "assess" && now.round === o.round && !now.intervention
     }
     const a = o.assessment!
-    const tip = await this.git.primary()
+    const tip = await project.primary()
     if (!current()) return
     if (tip !== a.base) return this.reconcile(o, tip, "The primary branch advanced.")
     const statuses = await Promise.all([
@@ -292,7 +308,7 @@ export class Coordinator {
       throw new Error("The pair has not quiesced after reporting")
     }
     if (!a.commit) {
-      const latest = await this.git.primary()
+      const latest = await project.primary()
       if (!current()) return
       if (latest !== tip) return this.reconcile(o, latest, "Recheck existing behaviour.")
       this.store.db.transaction(() =>
@@ -301,49 +317,50 @@ export class Coordinator {
       return
     }
     try {
-      await this.git.verify(o.name, a.base, a.commit)
+      await project.verify(o.name, a.base, a.commit)
     } catch (error) {
-      const latest = await this.git.primary()
+      const latest = await project.primary()
       if (current())
         this.reconcile(o, latest, `Git verification failed: ${String(error).slice(0, 800)}`)
       return
     }
-    if (!current() || this.store.hold() || this.landing || this.sweeping) return
-    this.landing = true
+    if (!current() || this.store.hold() || this.landing.has(o.repository) || this.sweeping.has(o.repository)) return
+    this.landing.add(o.repository)
     try {
-      const latest = await this.git.primary()
+      const latest = await project.primary()
       if (!current()) return
       if (latest !== tip) return this.reconcile(o, latest, "The primary branch advanced.")
       if (this.paused()) return
       o.phase = "landing"
       this.save(o)
     } finally {
-      this.landing = false
+      this.landing.delete(o.repository)
     }
     return this.land(o)
   }
 
   private async land(o: Objective) {
+    const project = this.git(o.repository)
     const a = o.assessment!
     const commit = a.commit!
-    this.landing = true
+    this.landing.add(o.repository)
     try {
-      const tip = await this.git.primary()
+      const tip = await project.primary()
       if (tip === a.base && this.store.hold()) {
         o.phase = "assess"
         return this.save(o)
       }
       if (this.paused()) return
-      await this.git.land(o.name, a.base, commit)
+      await project.land(o.name, a.base, commit)
       this.store.db.transaction(() =>
         this.store.close(o, `Integrated ${commit}. ${a.account}`, commit),
       )()
     } finally {
-      this.landing = false
+      this.landing.delete(o.repository)
     }
     await integrated(this.root, {
       objective: { id: o.id, title: o.title, summary: a.account },
-      primary: join(this.root, "worktrees/main"),
+      primary: o.repository,
       previous: a.base,
       commit,
     })
@@ -371,18 +388,13 @@ export class Coordinator {
     this.store.db.transaction(() => this.store.close(o, `Withdrawn.${extra}`))()
   }
 
-  private async cleanup() {
-    if (this.sweeping) return
-    this.sweeping = true
+  private async cleanup(repository: string, rows: { name: string; commit_id: string }[]) {
+    if (this.sweeping.has(repository)) return
+    this.sweeping.add(repository)
     try {
-      const rows = this.store.db
-        .query<{ name: string; commit_id: string }, []>(
-          "SELECT name,commit_id FROM cleanup WHERE error IS NULL",
-        )
-        .all()
       for (const row of rows) {
         try {
-          await this.git.cleanup(row.name, row.commit_id)
+          await this.git(repository).cleanup(row.name, row.commit_id)
           this.store.db.run("DELETE FROM cleanup WHERE name=?", [row.name])
         } catch (error) {
           this.store.db.run("UPDATE cleanup SET error=? WHERE name=?", [
@@ -392,7 +404,7 @@ export class Coordinator {
         }
       }
     } finally {
-      this.sweeping = false
+      this.sweeping.delete(repository)
     }
   }
 }

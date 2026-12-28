@@ -15,12 +15,12 @@ git clone -q . "$tmp/user's workspace"
 cd "$tmp/user's workspace"
 
 if ./bin/setup 2>"$tmp/help"; then exit 1; fi
-grep -Fq 'git init worktrees/main' "$tmp/help"
-grep -Fq 'git clone <url> worktrees/main' "$tmp/help"
+grep -Fq 'git init repositories/shop/main' "$tmp/help"
+grep -Fq 'git clone <url> repositories/shop/main' "$tmp/help"
 grep -Fq './bin/setup' "$tmp/help"
-test ! -e worktrees
-git init -qb main worktrees/main
-project=worktrees/main
+test ! -e repositories
+git init -qb main repositories/shop/main
+project=repositories/shop/main
 mkdir "$project/hooks"
 printf '#!/bin/sh\necho ran >> .git-hook-log\n' > "$project/hooks/post-checkout"
 chmod +x "$project/hooks/post-checkout"
@@ -28,7 +28,7 @@ git -C "$project" config core.hooksPath hooks
 echo /.git-hook-log > "$project/.gitignore"
 echo project > "$project/README.md"
 echo original > "$project/AGENTS.md"
-ln -s ../../outside "$project/link"
+ln -s ../../../outside "$project/link"
 echo safe > outside
 git -C "$project" add -A
 git -C "$project" commit -qm initial
@@ -42,47 +42,55 @@ test -f src/opencode/server.ts
 bun -e 'if (!require("./opencode.json").plugins.includes("./src/opencode")) process.exit(1)'
 mv templates "$tmp/templates"
 git -C "$project" worktree add -q ../absent
-grep -qx original worktrees/absent/AGENTS.md
+grep -qx original repositories/shop/absent/AGENTS.md
 
 mkdir templates
 git -C "$project" worktree add -q ../empty
-grep -qx original worktrees/empty/AGENTS.md
+grep -qx original repositories/shop/empty/AGENTS.md
 
 mv "$tmp/templates/README.md" templates/
-mkdir -p templates/{.agents/skills,.git,link}
-mkdir templates/docs
-echo nested > templates/docs/README.md
-echo local > templates/AGENTS.md
-echo skill > templates/.agents/skills/sample
-echo bad > templates/.git/config
-echo bad > templates/link/file
-ln -s ../outside templates/source-link
+mkdir templates/shop
+mkdir -p templates/shop/{.agents/skills,.git,link}
+mkdir templates/shop/docs
+echo nested > templates/shop/docs/README.md
+echo local > templates/shop/AGENTS.md
+echo skill > templates/shop/.agents/skills/sample
+echo bad > templates/shop/.git/config
+echo bad > templates/shop/link/file
+ln -s ../../../outside templates/shop/source-link
 cp "$project/.git/info/exclude" "$tmp/exclude"
 ./bin/setup
 git -C "$project" worktree add -q ../one
-grep -qx project worktrees/one/README.md
-grep -qx nested worktrees/one/docs/README.md
-test -f worktrees/one/.git-hook-log
+grep -qx project repositories/shop/one/README.md
+grep -qx nested repositories/shop/one/docs/README.md
+test -f repositories/shop/one/.git-hook-log
 grep -qx original "$project/AGENTS.md"
 test ! -e "$project/.agents"
-grep -qx local worktrees/one/AGENTS.md
-test -L worktrees/one/link
-test ! -e worktrees/one/source-link
+grep -qx local repositories/shop/one/AGENTS.md
+test -L repositories/shop/one/link
+test ! -e repositories/shop/one/source-link
 grep -qx safe outside
 cmp "$project/.git/info/exclude" "$tmp/exclude"
-git -C worktrees/one status --porcelain -uall > "$tmp/status"
+git -C repositories/shop/one status --porcelain -uall > "$tmp/status"
 grep -Fxq ' M AGENTS.md' "$tmp/status"
 grep -Fxq '?? .agents/skills/sample' "$tmp/status"
 
-echo updated > templates/AGENTS.md
+git init -qb trunk repositories/pay/main
+git -C repositories/pay/main commit -qm initial --allow-empty
+mkdir templates/pay
+echo billing > templates/pay/AGENTS.md
+echo updated > templates/shop/AGENTS.md
 ./bin/setup
-git -C worktrees/one switch -qc another
-grep -qx local worktrees/one/AGENTS.md
-git -C worktrees/one worktree add -q ../two
-grep -qx updated worktrees/two/AGENTS.md
-grep -qx skill worktrees/two/.agents/skills/sample
-git -C worktrees/two add -A
-git -C worktrees/two commit -qm 'adopt templates'
+git -C repositories/pay/main worktree add -q ../one
+grep -qx billing repositories/pay/one/AGENTS.md
+test ! -e repositories/pay/one/.agents
+git -C repositories/shop/one switch -qc another
+grep -qx local repositories/shop/one/AGENTS.md
+git -C repositories/shop/one worktree add -q ../two
+grep -qx updated repositories/shop/two/AGENTS.md
+grep -qx skill repositories/shop/two/.agents/skills/sample
+git -C repositories/shop/two add -A
+git -C repositories/shop/two commit -qm 'adopt templates'
 echo '{}' > config/workflow.json
 echo local > config/skills/sample
 echo 'export default {}' > config/hooks.ts
@@ -114,36 +122,28 @@ bun -e '
 ./bin/wf stop
 trap - EXIT
 
-# Reproduce the old stopped workspace, including the pin in its private state.
+# A new physical root leaves the stopped workspace and its cached CLI alone.
+key=$(printf %s "$PWD" | sha256sum)
+old=$XDG_STATE_HOME/workflow/${key:0:20}
+test -f "$old/stopped"
+test -f "$old/current/src/cli.ts"
 git clone -q "$tmp/source" "$tmp/upgrade"
 cd "$tmp/upgrade"
-git init -qb main worktrees/main
-echo original > worktrees/main/file
-git -C worktrees/main add file
-git -C worktrees/main commit -qm base
+git init -qb main repositories/shop/main
+echo original > repositories/shop/main/file
+git -C repositories/shop/main add file
+git -C repositories/shop/main commit -qm base
 mkdir -p .workflow/skills
 echo '{"check":["true"],"pollSeconds":40}' > .workflow/local.json
 echo local > .workflow/skills/sample
 echo 'import { defineHooks } from "./workflow/hooks"
 export default defineHooks({integrated() {}})' > hooks.ts
 echo '{"plugins":["./workflow/opencode","./custom"],"model":"a/b"}' > opencode.json
-echo template > templates/file
-git -C worktrees/main config hook.workflow-templates.command "$(git rev-parse --sq-quote "$PWD/.workflow/hooks/post-checkout")"
-git -C worktrees/main config hook.workflow-templates.event post-checkout
+mkdir templates/shop
+echo template > templates/shop/file
 key=$(printf %s "$PWD" | sha256sum)
 state=$XDG_STATE_HOME/workflow/${key:0:20}
-mkdir -p "$state/old/workflow/daemon"
-echo 'process.exit(1)' > "$state/old/workflow/cli.ts"
-cp "$state/old/workflow/cli.ts" "$state/old/workflow/daemon/supervise.ts"
-ln -s old "$state/current"
-touch "$state/stopped"
-bun -e '
-  import { Store } from "./src/storage/store"
-  const store = new Store(process.argv[1])
-  store.db.run("INSERT INTO release_hold VALUES (1, ?, ?)", ["hold_old", "prior"])
-  store.db.close()
-' "$state/workflow.sqlite"
-
+test ! -e "$state"
 cp opencode.json "$tmp/saved"
 if ./bin/setup 2>"$tmp/error"; then exit 1; fi
 grep -Fq './workflow/opencode' "$tmp/error"
@@ -163,12 +163,13 @@ cmp opencode.json "$tmp/expected"
 cmp .workflow/local.json config/workflow.json
 cmp .workflow/skills/sample config/skills/sample
 bun -e 'import hooks from "./config/hooks"; hooks.integrated()'
-git -C worktrees/main worktree add -q ../new
-grep -qx template worktrees/new/file
-grep -qx original worktrees/main/file
+git -C repositories/shop/main worktree add -q ../new
+grep -qx template repositories/shop/new/file
+grep -qx original repositories/shop/main/file
 trap './bin/wf stop' EXIT
 ./bin/wf start
-./bin/wf list | grep -F '"hold_old"'
+./bin/wf list | grep -F '"objectives": []'
+test -f "$old/stopped"
 test -f "$state/current/src/cli.ts"
 git add -A
 test -z "$(git status --porcelain)"

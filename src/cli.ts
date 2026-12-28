@@ -11,7 +11,7 @@ daemon                              Start in foreground (one per workspace)
 status | list | show ID             Inspect the workspace
 attach --authorized "basis"         Register the current orchestrator
 evaluate --file objective.md        Optional: inspect all 19 Jev scores
-create --file FILE --title TITLE --authorized "owner instruction" [--after 1,2] [--force]
+create --repository PATH --file FILE --title TITLE --authorized "owner instruction" [--after 1,2] [--force]
 subscribe ID                        Follow another objective
 acquire ID --ref REF                Take an unassigned question
 release ID --ref REF                Relinquish an intervention
@@ -25,6 +25,8 @@ ack ID --shown TEXT                 Acknowledge a previously shown account
 hold --reason TEXT | clear-hold REF --evidence TEXT
 retry-cleanup NAME
 report ID --round TOKEN ...         Worker only; follow assignment instructions
+
+--repository requires the exact absolute path to repositories/<folder>/main.
 
 Contract submissions automatically check each Jev score (default minimum 0.70).
 Try without --force first. Revise where possible; --force overrides low scores only.
@@ -52,7 +54,7 @@ async function run() {
     return launch(action)
   }
   const options: Record<string, { type: "string" | "boolean" }> = {}
-  for (const key of "session received request file title after authorized ref decision basis revision reason evidence shown round commit satisfied base account question recommendation".split(
+  for (const key of "session received repository request file title after authorized ref decision basis revision reason evidence shown round commit satisfied base account question recommendation".split(
     " ",
   ))
     options[key] = { type: "string" }

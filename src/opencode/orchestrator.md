@@ -1,6 +1,6 @@
 # Orchestration
 
-You are the owner's engineering partner for the project in `worktrees/main/`.
+You are the owner's engineering partner for the projects in this workspace.
 Help the owner decide what is worth building. Once authorized, stay responsible
 for the outcome through delivery.
 
@@ -50,8 +50,10 @@ the decision.
 ## Objectives
 
 After authorization, distil the agreement into a self-contained objective.
-Check for related work first. Keep an outcome whole; split two outcomes
-only when each is worthwhile independently.
+Each objective targets one repository. Supply its exact canonical absolute
+`repositories/<folder>/main` path to `create --repository`, even for one project.
+IDs and explicit holds span the workspace. Integrations serialize per repository;
+`--after` can reference objectives in any repository.
 
 Describe what must hold, why it matters, what is in scope, what must be
 preserved and how an independent reviewer could tell whether it already
@@ -108,7 +110,7 @@ a generated read-only view. Do not edit it or keep a parallel backlog.
 Require independent approval of the exact change and its commit message,
 and renewed review if the primary advances. The worker and reviewer each
 choose and run checks under the project's engineering standards.
-Each change must be independently revertible. Let unrelated work progress in parallel.
+Each change must be independently revertible.
 
 Tell the owner briefly what now works differently, including when no change
 was needed. On the next owner turn acknowledge only accounts already shown
@@ -123,13 +125,8 @@ further integration.
 
 ## Workspace
 
-The root repository versions the workflow. The project has its own Git
-history and remotes in `worktrees/main/`. Linked checkouts sit beside it
-under `worktrees/`. Each workspace adopts workflow updates independently.
-
-`./bin/setup` registers a Git hook that copies optional project-owned
-`templates/` into new linked worktrees on first checkout. Copies can replace
-tracked files and are subject to ordinary project Git rules. Setup leaves
-the primary checkout and existing assignments alone. Follow the engineering
-standard in each checkout. Cleaning ignored files at the root can erase
-working state.
+The root repository versions the workflow. Each project has its own Git history
+and remotes. Both peers share a worktree beside its primary. `./bin/setup`
+registers a hook that copies `templates/<folder>/` into that project's new
+worktrees. Copies can replace tracked files. Follow the engineering standard
+in each checkout. Cleaning ignored files at the root can erase projects.

@@ -15,16 +15,16 @@ unshare -Urmn --pid --fork --kill-child --mount-proc bash -ec '
 ' bash "$tmp" <<'CHECK'
 cd ws
 git init -q
-git init -qb main worktrees/main
-echo tracked > worktrees/main/AGENTS.md
-git -C worktrees/main add AGENTS.md
-git -C worktrees/main -c user.name=test -c user.email=test@example.org commit -qm base
-mkdir templates
-echo LOCAL_ENGINEERING > templates/AGENTS.md
+git init -qb main repositories/shop/main
+echo tracked > repositories/shop/main/AGENTS.md
+git -C repositories/shop/main add AGENTS.md
+git -C repositories/shop/main -c user.name=test -c user.email=test@example.org commit -qm base
+mkdir -p templates/shop
+echo LOCAL_ENGINEERING > templates/shop/AGENTS.md
 ./bin/setup
 git add bin src
 git -c user.name=test -c user.email=test@example.org commit -qm runtime
-git -C worktrees/main worktree add -q ../one
+git -C repositories/shop/main worktree add -q ../one
 jq '.providers.openai.settings.baseURL = "http://127.0.0.1:8081/v1"' opencode.json > tmp && mv tmp opencode.json
 
 cat > ../provider.js <<'PROVIDER'
@@ -56,7 +56,7 @@ provider=$!
 trap 'tmux -S /mnt/t kill-server 2>/dev/null || :; ./bin/wf stop; kill $provider; opencode service stop' EXIT
 opencode --version
 opencode api get /api/info </dev/null >/dev/null
-for dir in "$PWD" "$PWD/worktrees/one"; do
+for dir in "$PWD" "$PWD/repositories/shop/one"; do
   : > /mnt/requests
   (cd "$dir"; opencode run -m openai/gpt-5.4 --format json 'Reply OK without tools' </dev/null > /mnt/run)
   id=$(jq -ers 'select(all(.type != "tool_use" and .type != "error")) | .[0].sessionID' /mnt/run)
@@ -81,7 +81,7 @@ for dir in "$PWD" "$PWD/worktrees/one"; do
       import { attention } from "./src/objectives/objective"
       const store = new Store(`${directory}/workflow.sqlite`)
       const o = store.create({
-        name: "001-probe", title: "Test", contract: "probe", revision: 1, origin: process.env.ROOT_ID,
+        repository: "/mnt/ws/repositories/shop/main", name: "001-probe", title: "Test", contract: "probe", revision: 1, origin: process.env.ROOT_ID,
         worker: "ses_worker", reviewer: "ses_reviewer", phase: "working", dependsOn: [],
         round: "work_1", instruction: "", updated: store.now(), attempts: 0, nudges: 0, reconciliations: 0,
       })
@@ -121,7 +121,7 @@ for dir in "$PWD" "$PWD/worktrees/one"; do
     jq -es '.[0] | tostring | contains("# Orchestration") and (contains("LOCAL_ENGINEERING")|not)' /mnt/requests
   else
     jq -e '[.data.parts[] | select(.title | endswith("/AGENTS.md")) | .title] ==
-      ["/mnt/ws/worktrees/one/AGENTS.md"] and (tostring | contains("LOCAL_ENGINEERING"))' /mnt/raw
+      ["/mnt/ws/repositories/shop/one/AGENTS.md"] and (tostring | contains("LOCAL_ENGINEERING"))' /mnt/raw
     ! grep -q '# Orchestration' /mnt/raw || exit 1
     jq -es '.[0] | tostring | contains("LOCAL_ENGINEERING") and (contains("# Orchestration")|not)' /mnt/requests
   fi

@@ -1,25 +1,27 @@
 #!/usr/bin/env bun
 import { closeSync, lstatSync, openSync, mkdirSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 
 const [, , before, base, branch] = process.argv
 if (!/^0+$/.test(before) || branch !== "1") process.exit(0)
 
 const root = resolve(import.meta.dir, "../..")
-const common = join(root, "worktrees/main/.git")
 const target = process.cwd()
+const folder = dirname(target)
+const common = join(folder, "main/.git")
 const stat = path => lstatSync(path, { throwIfNoEntry: false })
 if (!stat(".git")?.isFile()) process.exit(0)
 
 const admin = resolve(readFileSync(".git", "utf8").trimEnd().replace(/^gitdir: /, ""))
-if (dirname(admin) !== join(common, "worktrees") || realpathSync(admin) !== admin ||
+if (dirname(folder) !== join(root, "repositories") ||
+    dirname(admin) !== join(common, "worktrees") || realpathSync(admin) !== admin ||
     resolve(admin, readFileSync(join(admin, "gitdir"), "utf8").trimEnd()) !== join(target, ".git"))
   throw new Error("Expected a linked project worktree")
 
 const receipt = join(admin, "workflow-templates")
 if (stat(receipt)) process.exit(0)
 const record = openSync(receipt, "wx")
-const templates = join(root, "templates")
+const templates = join(root, "templates", basename(folder))
 const copies = []
 
 function copy(directory) {
@@ -43,6 +45,6 @@ function copy(directory) {
   }
 }
 
-if (stat(templates)?.isDirectory()) copy("")
+if (stat(templates)?.isDirectory() && realpathSync(templates) === templates) copy("")
 writeFileSync(record, JSON.stringify({ base, files: copies }))
 closeSync(record)

@@ -10,6 +10,7 @@ export function brief(o: Objective, role: "worker" | "reviewer", root: string) {
   const lines = [
     instructions(role),
     `Objective ${o.name}, revision ${o.revision}: ${o.title}`,
+    `Primary checkout: ${JSON.stringify(o.repository)}`,
     `Base: ${o.base}. Peer session: ${peer}.`,
     "This assignment authorizes direct cross-session communication with your peer. Use OpenCode session.prompt with queue: true. If unavailable, deliver with the OpenCode CLI (JSON-encode your message as data):",
     `opencode api session.prompt --param sessionID=${peer} --data '{"text":"your message","delivery":"queue"}'`,

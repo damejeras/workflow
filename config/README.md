@@ -2,30 +2,32 @@
 
 ## Upgrade
 
-From the layout with `wf`, `workflow/` and `.workflow/setup`:
+This layout requires a fresh workspace and private state. There is no in-place
+upgrade from `worktrees/main`.
 
-1. Finish active assignments first: existing conversations can contain old report
-   commands. Run `./wf stop` **before** updating and wait for confirmation. Back
-   up the private state directory and local files. Keep the workspace path,
-   project, user, OpenCode service and `XDG_STATE_HOME` unchanged.
-2. Before checkout, inspect ignored as well as tracked files. Move any existing
-   local files colliding with `bin/`, `src/` or the new guides aside,
-   especially `templates/README.md`. Git can overwrite ignored files.
-   Save local source edits separately. Update the workflow repository in place.
-3. Copy `.workflow/local.json` to `config/workflow.json`, root `hooks.ts` to
-   `config/hooks.ts` and `.workflow/skills/` contents to `config/skills/` where
-   present. Compare and merge manually if destinations already exist. Change
-   hook imports from `./workflow/hooks` to `../src/hooks`, review other relative
-   paths, and update any old automation. Leave project
-   files, existing worktrees and other `templates/` files in place.
-4. In root `opencode.json`, replace `./workflow/opencode` with `./src/opencode`
-   in `plugins`. Preserve other entries and settings. Check for other old
-   registrations and start fresh sessions.
-5. Run `./bin/setup` to replace the named Git hook, then `./bin/wf start` and
-   `./bin/wf status`. Confirm the running and available digests agree and
-   inspect `./bin/wf list`. The new launcher skips the old cached layout and
-   pins the new runtime on startup. Keep the database, WAL and runtime copies.
-   Retire old local files only after checking the new copies.
+1. Let all old work finish. Check `./bin/wf list`, resolve cleanup failures,
+   account for retained worktrees and pending reports, and settle any release
+   hold. Stop the old workspace with its own `./bin/wf stop` and wait for
+   confirmation. Keep its checkout, local files and private state backed up.
+2. Clone the new workflow into a **new physical directory**. The private state
+   key is the first 20 hex characters of SHA-256 of `pwd -P` without the newline.
+   Before running `bin/wf` or opening OpenCode, verify this location is unused:
+   ```sh
+   key=$(printf %s "$(pwd -P)" | sha256sum)
+   state=${XDG_STATE_HOME:-$HOME/.local/state}/workflow/${key:0:20}
+   test ! -e "$state" && test ! -L "$state"
+   ```
+   If it exists, choose another fresh workspace path. Even a new clone at an old
+   path can launch the cached `current/src/cli.ts` and pinned daemon. Do not copy
+   the old state or runtime. IDs, subscriptions and holds start fresh.
+3. Clone each project into `repositories/<folder>/main`. Include local-only
+   commits and check the intended branch before first use. Review local settings,
+   hooks, skills and automation for project-specific paths. Put each project's
+   selected templates in `templates/<folder>/`. Keep project instructions out
+   of shared parent directories and shared OpenCode settings.
+4. Run `./bin/setup`, then `./bin/wf status`. Confirm the running and available
+   digests agree and `./bin/wf list` is empty. Start fresh sessions and attach
+   the new workspace root.
 
 ## Settings
 
@@ -37,7 +39,7 @@ in the project where both can find them.
 Keep local skills in `config/skills/<name>/SKILL.md`. To load them from the
 workspace root, add `"skills": ["./config/skills"]` to your local OpenCode
 configuration. Relative skill paths resolve from the active directory.
-Review inherited settings in project sessions. Use `templates/` for copies
+Review inherited settings in project sessions. Use `templates/<folder>/` for copies
 that should travel to new worktrees.
 
 Check that Git configuration is safe for local automation. No push, tags, remote
@@ -63,10 +65,10 @@ retry stop to confirm completion. Independent OpenCode sessions continue. Retry 
 worker report after start with its original request ID. Restart after changing local settings.
 For foreground operation in an enabled, idle workspace, `./bin/wf daemon` still runs until Ctrl-C;
 another contact can start coordination again. Use stop for a persistent pause.
-Keep the same workspace path, operating system user, OpenCode service, `XDG_STATE_HOME` and project.
+Keep the same workspace path, operating system user, OpenCode service, `XDG_STATE_HOME` and project paths.
 State lives under `${XDG_STATE_HOME:-$HOME/.local/state}/workflow/<workspace-hash>/`. Do not replace
-the primary repository or delete the state directory while assignments exist. Never run `git clean`
-in the outer workspace: ignored files include the entire project. The primary branch is pinned on
+a primary repository or delete the state directory while assignments exist. Never run `git clean`
+in the outer workspace: ignored files include all projects. Each primary branch is pinned on
 first use. Listing can wake a coordinator with outstanding work.
 
 ## Automatic workspace updates
@@ -114,11 +116,8 @@ After takeover there is no automatic rollback. If the daemon cannot stay up:
 
 If the installed shell script itself is broken, run `bun STATE/current/src/cli.ts status`
 with STATE replaced by the workspace state directory, and restore the script.
-Only SQLite user version 0 is supported. Startup recognizes the exact
-[pre-event schema](../src/storage/schema.sql) and adds the
-[event table and indexes](../src/storage/events.sql) transactionally.
-Existing data stays in place. There is no backfill. Back up state before
-upgrading: older runtimes refuse the expanded database.
+Startup requires an empty database or the exact [workflow](../src/storage/schema.sql)
+and [event](../src/storage/events.sql) schema at SQLite user version 0.
 On a storage refusal keep the database and WAL together, stop coordination, back up
 the state directory and restore compatible code. Never reset a version marker to force startup.
 
@@ -180,8 +179,7 @@ an idle session with no extra model request.
 ## After local integration
 
 To opt in, create a regular `config/hooks.ts` file in the workspace root.
-It is Git-ignored. A symlink is rejected. Files in `worktrees/main` or other
-project checkouts cannot enable the hook. This example prints the change to the
+It is Git-ignored. A symlink is rejected. Files in project checkouts cannot enable the hook. This example prints the change to the
 terminal for `./bin/wf daemon` or to `daemon.log` for automatic startup. Use
 `./bin/wf status` to find the log:
 

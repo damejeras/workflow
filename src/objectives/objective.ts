@@ -19,6 +19,7 @@ export interface Assessment {
 export interface Objective {
   id: number
   name: string
+  readonly repository: string
   title: string
   contract: string
   revision: number
@@ -102,6 +103,7 @@ export function snapshot(o: Objective) {
   return {
     id: o.id,
     name: o.name,
+    repository: o.repository,
     title: o.title,
     contract: o.contract,
     state: state(o),
