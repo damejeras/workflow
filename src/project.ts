@@ -1,0 +1,94 @@
+import { lstatSync, realpathSync, mkdirSync, readFileSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
+
+function ensure(ok: unknown, message: string): asserts ok {
+  if (!ok) throw new Error(message)
+}
+
+function directoryID(path: string) {
+  const dir = lstatSync(path, { bigint: true })
+  ensure(dir.isDirectory() && realpathSync(path) === path, `Unsafe project directory: ${path}`)
+  return `${dir.dev}:${dir.ino}:${dir.birthtimeNs}`
+}
+
+const env = Object.fromEntries(
+  Object.entries(process.env).filter(
+    ([key]) =>
+      !key.startsWith("GIT_") ||
+      ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_SYSTEM"].includes(key),
+  ),
+)
+
+async function git(cwd: string, ...args: string[]) {
+  const child = Bun.spawn(
+    [
+      "git",
+      "--no-optional-locks",
+      "--no-lazy-fetch",
+      "--no-replace-objects",
+      "-c",
+      "core.fsmonitor=false",
+      "-c",
+      "maintenance.auto=false",
+      "-c",
+      "gc.auto=0",
+      "-c",
+      "submodule.recurse=false",
+      ...args,
+    ],
+    { cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" },
+  )
+  const [code, out, err] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ])
+  ensure(code === 0, `${cwd}: git ${args.join(" ")} failed: ${err.trim() || out.trim() || code}`)
+  return out.replace(/\n$/, "")
+}
+
+export async function project(root: string, repository: string, team: string) {
+  ensure(repository && !/[/\\\x00-\x1f]/.test(repository) && ![".", ".."].includes(repository),
+    "Expected exact repository folder name")
+  const folder = join(root, "repositories", repository)
+  const main = join(folder, "main")
+  const common = join(main, ".git")
+  const primary = directoryID(common)
+  const check = async () => {
+    ensure(directoryID(common) === primary &&
+      await git(main, "rev-parse", "--show-toplevel") === main &&
+      await git(main, "rev-parse", "--path-format=absolute", "--git-common-dir") === common,
+      "Expected an ordinary primary checkout")
+    return git(main, "rev-parse", "--verify", "HEAD^{commit}")
+  }
+  await check()
+  const branch = "team/" + team
+  const worktree = join(folder, "team-" + team)
+  return {
+    main, branch, worktree,
+    async prepare(previous?: { base: string; identity: string }, initial = false) {
+      const tip = await check()
+      if (!previous) {
+        // Exclusive reservation also refuses an empty unrelated directory.
+        const refs = await git(main, "for-each-ref", "--format=%(refname)", "refs/heads/" + branch)
+        ensure(!refs, "Team branch already exists")
+        mkdirSync(worktree)
+        await git(main, "worktree", "add", "-b", branch, worktree, tip)
+      }
+      const link = join(worktree, ".git")
+      const tree = directoryID(worktree)
+      ensure(lstatSync(link).isFile(), "Missing worktree link")
+      const admin = await git(worktree, "rev-parse", "--absolute-git-dir")
+      const identity = [primary, tree, directoryID(admin)].join("/")
+      ensure(dirname(admin) === join(common, "worktrees") &&
+        resolve(admin, readFileSync(join(admin, "gitdir"), "utf8").trimEnd()) === link &&
+        await git(worktree, "rev-parse", "--show-toplevel") === worktree &&
+        await git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir") === common &&
+        await git(worktree, "symbolic-ref", "HEAD") === "refs/heads/" + branch &&
+        (!previous || previous.identity === identity) &&
+        (previous && !initial || await git(worktree, "rev-parse", "HEAD") === (previous?.base ?? tip)),
+        "Checkout does not match the team")
+      return { identity, base: previous?.base ?? tip }
+    },
+  }
+}

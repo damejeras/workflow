@@ -1,26 +1,14 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs"
-import { homedir } from "node:os"
+import { existsSync, readFileSync, realpathSync } from "node:fs"
 import { join } from "node:path"
-import { digest } from "./objectives/evaluate"
-import type { Config } from "./request"
+import defaults from "./config.json"
 
-const runtime = realpathSync(join(import.meta.dir, ".."))
-const workspace = join(runtime, ".workflow-root")
-export const root = existsSync(workspace) ? readFileSync(workspace, "utf8") : runtime
-export const directory = join(
-  process.env.XDG_STATE_HOME || join(homedir(), ".local/state"),
-  "workflow",
-  digest(root).slice(0, 20),
-)
-export const socket = join(directory, "daemon.sock")
-export const caller = process.env.OPENCODE_SESSION_ID ?? ""
+export const root = realpathSync(join(import.meta.dir, ".."))
 
-export function settings(): Config {
-  const local = join(root, "config/workflow.json")
-  const read = (file: string) => JSON.parse(readFileSync(file, "utf8"))
-  const config: Config = {
-    ...read(join(import.meta.dir, "config.json")),
-    ...(existsSync(local) && read(local)),
+export function settings(workspace = root) {
+  const local = join(workspace, "config/workflow.json")
+  const config: typeof defaults = {
+    ...defaults,
+    ...(existsSync(local) && JSON.parse(readFileSync(local, "utf8"))),
   }
   if (!Number.isFinite(config.jevThreshold) || config.jevThreshold < 0 || config.jevThreshold > 1)
     throw new Error("jevThreshold must be a probability in [0,1]")
@@ -32,20 +20,12 @@ export function settings(): Config {
       throw new Error("Expected provider/model IDs")
   }
   const family = (model: string) => {
-    const name = model.toLowerCase().split("/")[1]
+    const name = model.toLowerCase().split("/")[1].split("#")[0]
     if (/claude|sonnet|opus|haiku/.test(name)) return "claude"
     if (/^gpt|codex|^o\d/.test(name)) return "openai"
     if (/gemini/.test(name)) return "gemini"
     throw new Error(`Unknown model family: ${model}. Register it in src/settings.ts first.`)
   }
   if (family(config.worker) === family(config.reviewer)) throw new Error("Use different model families")
-  for (const n of [config.pollSeconds, config.idleSeconds])
-    if (!Number.isInteger(n) || n < 1 || n > 86400) throw new Error("Invalid interval (seconds)")
   return config
-}
-
-export function prepareDirectory() {
-  if (Buffer.byteLength(socket) >= 104)
-    throw new Error("Choose a shorter XDG_STATE_HOME for the Unix socket")
-  mkdirSync(directory, { recursive: true, mode: 0o700 })
 }

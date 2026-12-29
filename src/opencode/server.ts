@@ -1,51 +1,48 @@
-import { delegation, type Messages, type Synthetic } from "./delegate"
-import { join, resolve } from "node:path"
-import { eligibleRoot, type Session } from "./client"
+import { root } from "../settings"
+import { eligible, request, type Sessions } from "./client"
+import { delegation } from "./delegate"
+import { forwarding, type Events } from "./forward"
 
 type Context = {
   sessionID: string
-  messages?: Messages
+  messages: Parameters<ReturnType<typeof delegation>["observe"]>[1]
   system: { type: "text"; text: string }[]
 }
-
 type PluginContext = {
   location: { directory: string }
-  tool?: { transform(fn: (editor: {
+  event: Events
+  tool: { transform(fn: (editor: {
     namespace(input: { name: string; description: string }): void
     add(tool: ReturnType<typeof delegation>["tool"]): void
   }) => void): Promise<unknown> }
-  session: {
-    synthetic?: Synthetic
-    get(input: { sessionID: string }): Promise<Session>
+  session: Sessions & {
     hook(name: "context", callback: (event: Context) => Promise<void>): Promise<unknown>
   }
-}
-
-const workspace = resolve(import.meta.dir, "../..")
-
-export async function register(ctx: PluginContext) {
-  if (ctx.location.directory !== workspace) return
-  const team = delegation(input => ctx.session.synthetic!(input))
-  await ctx.tool?.transform(editor => {
-    editor.namespace({ name: "team", description: "Reviewed local workflow objectives" })
-    editor.add(team.tool)
-  })
-  await ctx.session.hook("context", async event => {
-    try {
-      const data = await ctx.session.get({ sessionID: event.sessionID })
-      if (!eligibleRoot(data, event.sessionID, workspace)) return
-      team.context(event.sessionID, event.messages ?? [])
-      const guidance = await Bun.file(join(import.meta.dir, "orchestrator.md")).text()
-      event.system.push({ type: "text", text: guidance })
-    } catch {
-      // Guidance is optional; a failed lookup must not interrupt a model call.
-    }
-  })
 }
 
 export default {
   id: "objective-workflow",
   async setup(ctx: PluginContext) {
-    await register(ctx)
+    if (ctx.location.directory !== root) return
+    const team = delegation(root, ctx.session, directory =>
+      request("model?" + new URLSearchParams({ "location[directory]": directory })))
+    await ctx.tool.transform(editor => {
+      editor.namespace({ name: "team", description: "Independent engineering pairs" })
+      editor.add(team.tool)
+    })
+    await ctx.session.hook("context", async event => {
+      const { sessionID } = event
+      if (!eligible(await ctx.session.get({ sessionID }), sessionID, root)) return
+      team.observe(sessionID, event.messages)
+      const text = await Bun.file(import.meta.dir + "/orchestrator.md").text()
+      event.system.push({ type: "text", text })
+    })
+    const updates = forwarding(root, ctx.session)
+    const stop = new AbortController()
+    void updates.listen(ctx.event, stop.signal).catch(error => {
+      if (!stop.signal.aborted) console.error("Team events unavailable", error)
+    })
+    void updates.recover().catch(error => console.error("Team history unavailable", error))
+    return () => stop.abort()
   },
 }

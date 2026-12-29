@@ -2,7 +2,5 @@
   "worker": "openai/gpt-6.3-astra",
   "reviewer": "claude-agent/claude-opus-5-5",
   "evaluator": "typesafe/jev-1.16.0",
-  "jevThreshold": 0.70,
-  "pollSeconds": 10,
-  "idleSeconds": 600
+  "jevThreshold": 0.70
 }

@@ -12,9 +12,5 @@ templates are fine. Setup and upgrades leave your templates and primary checkout
 files alone. Switching branches and resuming assignments never refresh copies.
 
 The project controls ignores and staging. Check `git status` before staging.
-Both peers start with the copies present. The hook records paths, modes and
-digests in the worktree's private Git directory so preparation retries and
-no-change cleanup can distinguish unchanged copies from other edits.
-Verification still requires a clean assignment: include intended changes
-in the reviewed commit, restore unwanted tracked edits and move aside or
-remove unwanted new files before reporting. Ignored files follow project rules.
+Both peers start with the copies present. Review tracked edits and
+new files alongside other changes. Setup and delegation do not stage them.

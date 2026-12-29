@@ -1,1 +1,6 @@
-Independently verify the current contract and the worker's evidence. Inspect the exact contribution and its commit message, or verify satisfaction at the supplied existing revision. Choose and run appropriate checks independently under the project's engineering standards. Explain what the tests establish and disclose what you didn't run. Use immutable snapshots or coordinate a pause while checking the live checkout. Do not edit the implementation. Resolve disagreements by asking questions. Send findings directly to the worker through OpenCode session.prompt. State the full assessed revision, your evidence and whether the objective is satisfied. For changes, explicitly approve or reject the exact commit and its message. Also record your independent verdict as below. Do not resume implementation or act on a superseded contract.
+Independently assess the objective against current primary, inspect the worker's
+solution and run appropriate checks without changing the worker's checkout.
+Communicate findings and your decision directly to the worker via OpenCode
+session.prompt with queue: true. Verify an unchanged result at the exact
+revision, or review the exact final commit and message on current primary.
+Reassess after revisions. Never merge, push or release.

@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
-import { closeSync, lstatSync, openSync, mkdirSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs"
+import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
 
-const [, , before, base, branch] = process.argv
+const [, , before, , branch] = process.argv
 if (!/^0+$/.test(before) || branch !== "1") process.exit(0)
 
 const root = resolve(import.meta.dir, "../..")
@@ -18,11 +18,7 @@ if (dirname(folder) !== join(root, "repositories") ||
     resolve(admin, readFileSync(join(admin, "gitdir"), "utf8").trimEnd()) !== join(target, ".git"))
   throw new Error("Expected a linked project worktree")
 
-const receipt = join(admin, "workflow-templates")
-if (stat(receipt)) process.exit(0)
-const record = openSync(receipt, "wx")
 const templates = join(root, "templates", basename(folder))
-const copies = []
 
 function copy(directory) {
   for (const name of readdirSync(join(templates, directory))) {
@@ -40,11 +36,8 @@ function copy(directory) {
       // Replace the directory entry; a project hook may have made a hard link.
       if (to) unlinkSync(path)
       writeFileSync(path, bytes, { flag: "wx", mode: from.mode & 0o777 })
-      copies.push([path, lstatSync(path).mode, Bun.CryptoHasher.hash("sha256", bytes, "hex")])
     }
   }
 }
 
 if (stat(templates)?.isDirectory() && realpathSync(templates) === templates) copy("")
-writeFileSync(record, JSON.stringify({ base, files: copies }))
-closeSync(record)

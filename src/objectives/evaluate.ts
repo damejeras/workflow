@@ -34,18 +34,22 @@ function confidentFalse(probability: number, threshold: number) {
   return (p.denominator - p.numerator) * t.denominator >= t.numerator * p.denominator
 }
 
-async function generate(contract: string, model: string, questions: Question[]): Promise<unknown> {
+async function generate(contract: string, model: string, questions: Question[], retry = true): Promise<unknown> {
   const [providerID, id] = model.split("/")
   const payload = { model: { providerID, id }, input: [{ type: "text", text: contract }], questions }
   const proc = Bun.spawn(
     ["opencode", "api", "experimental.generate.decisions", "--data", JSON.stringify(payload)],
     {
       stdout: "pipe",
-      stderr: "ignore",
+      stderr: "pipe",
       timeout: 60_000,
     },
   )
-  const raw = await new Response(proc.stdout).text()
+  const [raw, error] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
+  if (await proc.exited && retry && /404/.test(error)) {
+    await Bun.sleep(500)
+    return generate(contract, model, questions, false)
+  }
   if ((await proc.exited) !== 0)
     throw new Error("Jev unavailable; no change made. Check OpenCode decision model access.")
   return JSON.parse(raw)?.data?.answers

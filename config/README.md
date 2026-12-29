@@ -2,195 +2,67 @@
 
 ## Upgrade
 
-Upgrade in place from team-capable 533a130. Earlier versions are outside this
-upgrade path. Keep the same physical workspace and private state directory.
+There is no live migration. Do these steps **before replacing the old code**.
 
-1. Pause new submissions. On the previous version run `./bin/wf list`.
-   Every open assignment must have a team waiter entry (live or missing).
-   Finish or, with owner authorization, withdraw any CLI assignments on
-   that version and wait for them to disappear. Review pending accounts.
-2. Back up the checkout and private state while stopped. An explicit stop
-   cancels waits; plan for [recovery by ID](../objectives/README.md#recover-a-lost-team-call).
-   Install the clean committed update and run `./bin/wf start`. For a live
-   handover after draining CLI work, use `./bin/wf status` after updating.
-3. Check `./bin/wf status --json` for matching running and available digests
-   and inspect `./bin/wf list`. Enable [the plugin](#opencode) for new work.
-   Only `tools.team.delegate` starts assignments.
-
-The upgrade preserves IDs, open teams, recovery information, outcomes,
-receipts, pending accounts, cleanup and release holds. It permanently drops
-subscriptions, unread notices and old events. Validation refuses outstanding
-CLI work before migration. Check stderr or the daemon log for affected IDs.
-If refused, restore the previous source version, resume it if stopped,
-resolve those assignments there, then retry with a stop and start. Do not
-edit the database. Older runtimes cannot open the migrated schema.
+1. Pause new submissions. With the old checkout and its usual environment,
+   run `./bin/wf status` and `./bin/wf list`. Record the private state path
+   from the log location. Inspect open work with `./bin/wf show ID`. Finish
+   open assignments, resolve holds, review pending accounts and let pending
+   cleanup and hooks finish on that version. Withdraw work only with owner
+   authorization. Check for outstanding background calls. If anything is
+   unresolved, stay on the old version.
+2. Check the list again. Run `./bin/wf stop`, then `./bin/wf status` and
+   confirm it says stopped. Close workspace clients and avoid new prompts
+   while updating. Preserve the stopped state directory (including SQLite
+   and sidecars), old source revision, objectives, templates, local config,
+   ignored projects and linked checkouts in your backup. Preserve OpenCode
+   sessions. Never delete or reset legacy state to enable the upgrade.
+3. Install the committed update at the same workspace path. Run `./bin/test`
+   and `./bin/setup`. Reopen the workspace and check the plugin in a fresh
+   independent session. The new implementation ignores legacy records,
+   snapshots, intervals and integration hooks. Keep them for reference.
+   To finish outstanding legacy work discovered later, pause new work,
+   restore the matching old source and state and resume there. Never run
+   both versions concurrently.
 
 ## Settings
 
-`config/workflow.json` is optional. Its settings override the [defaults](../src/config.json).
-The daemon ignores any legacy `check` entry. The worker and independent reviewer each
-choose and run checks under the project’s engineering standards. Keep test instructions
-in the project where both can find them.
+Setup adds `./src/opencode` to root `opencode.jsonc` or `opencode.json`,
+creating the latter if neither exists. Keep one active entry and preserve
+unrelated configuration. Replace a legacy `./workflow/opencode` entry by
+hand first. Setup registers only the named `workflow-templates` post-checkout
+hook in project Git configuration. Keep optional skills in `config/skills`.
 
-Keep local skills in `config/skills/<name>/SKILL.md`. To load them from the
-workspace root, add `"skills": ["./config/skills"]` to your local OpenCode
-configuration. Relative skill paths resolve from the active directory.
-Review inherited settings in project sessions. Use `templates/<folder>/` for copies
-that should travel to new worktrees.
+Override [defaults](../src/config.json) in ignored `config/workflow.json`:
+`worker` and `reviewer` are `provider/model` IDs optionally followed by
+`#variant`. Use different families (GPT, Claude or Gemini); verify availability
+in primary and linked checkouts. `evaluator` selects a decision model.
+`jevThreshold` defaults to 0.70, inclusive for each required predicate and
+for the probability of absence of each defect. See the [questions](../src/objectives/questions.json).
 
-Check that Git configuration is safe for local automation. No push, tags, remote
-deployment, or automatic release. Integration requires a clean checkout and independent
-approval of the exact commit and its message.
-No replay exception. Any rebase requires renewed review. Use a project with an appropriate Git identity.
+## Trust
 
-## Running the daemon
+Use a cooperative workspace. The plugin checks the invoking assistant's
+retained turn and inbox, rejects automation and synthetic or mixed inputs,
+and sends worker updates as queued synthetic data. Only a direct owner
+instruction authorizes commissioning. **Ordinary `session.prompt` can look
+like user input**, especially through the CLI. Metadata is not authentication.
+Do not give untrusted clients access to this service, let agents impersonate
+the owner or use ordinary prompts to inject workflow notifications. Keep
+session metadata, history and project hooks intact. OpenCode and Git access
+already allow actions outside this plugin.
 
-`./bin/wf status`, `./bin/wf list` and other daemon commands start coordination on demand.
-Help stays offline. A detached launcher keeps the daemon running when the terminal closes
-and restarts it after a crash, backing off from 250 ms to 8 seconds for repeated failures.
-After a reboot or loss of the launcher, make another contact. There is no boot service.
-`./bin/wf status` shows the daemon PID and log path. Automatic startup output goes to
-`daemon.log` in the private state directory below. Check this file for repeated failures;
-it is append-only, so move it aside while stopped if needed.
+## Tests
 
-Use `./bin/wf stop` to pause this workspace until `./bin/wf start`, including across restarts.
-These local controls need no session or request ID. Stop records the pause even when offline,
-then waits for in-flight work, including integration hooks, to drain.
-If stop confirmation times out, the pause remains;
-retry stop to confirm completion. Independent OpenCode sessions continue. Retry any interrupted
-worker report after start with its original request ID. Restart after changing local settings.
-For foreground operation in an enabled, idle workspace, `./bin/wf daemon` still runs until Ctrl-C;
-another contact can start coordination again. Use stop for a persistent pause.
-Keep the same workspace path, operating system user, OpenCode service, `XDG_STATE_HOME` and project paths.
-State lives under `${XDG_STATE_HOME:-$HOME/.local/state}/workflow/<workspace-hash>/`. Do not replace
-a primary repository or delete the state directory while assignments exist. Never run `git clean`
-in the outer workspace: ignored files include all projects. Each primary branch is pinned on
-first use. Listing can wake a coordinator with outstanding work.
+Run `./bin/test` for isolated Git, setup, screening, retry, interruption and
+delivery tests. The Bun tests use doubles for OpenCode, including paginated
+history, cold catalogs, races and error paths.
 
-## Automatic workspace updates
-
-Daemon commands (including start, status and worker reports) check the workspace's
-Git HEAD before sending the request. A clean, valid update normally takes over
-and serves that same command. Help and stop skip discovery.
-Idle coordination and crash recovery alone never look for updates.
-Install trusted changes locally as usual. The daemon never fetches or pulls them.
-Text status omits the available digest when it matches the running version.
-`./bin/wf status --json` shows `update.running` and `update.available`: digests of the files and modes
-in `bin/wf` and `src/` (except `*.test.ts` and `tests/`).
-Project commits, guides, templates, local settings and `config/hooks.ts` are outside that version.
-Start with a clean runtime on first use. A workspace without a root Git repository
-runs local files without automatic updates. A launcher predating this feature
-needs one manual stop and start to enable it.
-
-Staged, unstaged or untracked runtime changes defer adoption (`pending: dirty`).
-When clean, the service checks the candidate launcher, daemon, CLI, configuration
-and storage against a private SQLite copy. During `draining`, status stays available. For commands with request IDs, retry with identical input and the original ID. Accepted requests,
-merges and hooks finish before the launcher rechecks the checkout and replaces itself.
-The new daemon resumes from the same records and sessions. Stop takes precedence.
-At takeover the launcher switches the state directory's `current` link before launching
-the validated runtime. The CLI and crash retries follow that link even if startup fails.
-Keep the runtime copies and `retired-*` markers private and intact. Each distinct
-version consumes additional disk space. A replaced digest cannot be activated again;
-install a new corrected version even if you are undoing a change.
-
-A validation failure leaves the existing coordinator running. See `update.failed`
-and the daemon log. Fix or revert the committed change; a rejected version isn't
-continually retried. After correcting a local prerequisite, stop and start to retry.
-
-After takeover there is no automatic rollback. If the daemon cannot stay up:
-
-1. Check `daemon.log` for the failing digest and exit reason (foreground: check stderr).
-   Run `./bin/wf stop` and wait for confirmation. Back up the state directory.
-2. Install a clean, committed correction in the same workspace. Run `./bin/wf start`.
-   While stopped, start validates a changed clean runtime on a private database copy
-   before switching versions. Rejection leaves coordination stopped. Dirty edits
-   are ignored and start retries the pinned version.
-3. Check `./bin/wf status --json` for matching running and available digests and inspect
-   `./bin/wf list`. If the pinned CLI itself fails, use the corrected checkout's
-   `bun src/cli.ts stop` and `bun src/cli.ts start` from the workspace root.
-
-If the installed shell script itself is broken, run `bun STATE/current/src/cli.ts status`
-with STATE replaced by the workspace state directory, and restore the script.
-Startup requires an empty database, the exact 533a130 schema or the current
-[workflow](../src/storage/schema.sql) and [team](../src/storage/team.sql)
-schema at SQLite user version 0.
-On a storage refusal keep the database and WAL together, stop coordination, back up
-the state directory and restore compatible code. Never reset a version marker to force startup.
-
-## OpenCode
-
-Setup creates an ignored root `opencode.json` with `"plugins": ["./src/opencode"]`
-if missing. Setup leaves an existing file untouched and rejects the old plugin
-path. Add the plugin to enable delegation and guidance. With the plugin, independent root sessions receive
-[orchestration guidance](../src/opencode/orchestrator.md) on their first
-prompt, even offline. Project sessions use their own instructions.
-See [background delegation and recovery](../objectives/README.md#one-background-team-call).
-The team tool contacts the local daemon and observes the invoking session's
-notice in the context hook. No background settings are changed.
-Run `./src/tests/team` with the same prerequisites as the context probe below
-to exercise Code Mode, a loopback provider, fake model catalog and Jev responses,
-direct clarification, daemon handover, parallel waits and restart recovery.
-
-For an optional isolated OpenCode 2.6.7 check,
-run `./src/tests/context` with `jq`, `ip`, an available `/mnt` mount point and user
-namespaces enabled. A private home, network and local provider exercise a
-background shell tool, verify the session goes idle and check the next model
-request for the completed result. The probe also checks root-only guidance
-and assignment-local instructions.
-
-## After local integration
-
-To opt in, create a regular `config/hooks.ts` file in the workspace root.
-It is Git-ignored. A symlink is rejected. Files in project checkouts cannot enable the hook. This example prints the change to the
-terminal for `./bin/wf daemon` or to `daemon.log` for automatic startup. Use
-`./bin/wf status` to find the log:
-
-```ts
-import { defineHooks } from "../src/hooks"
-
-export default defineHooks({
-  async integrated(event) {
-    const { id, title, summary } = event.objective
-    console.log(`#${id} ${title}\n${summary}`)
-    console.log(event.primary, event.previous, "→", event.commit)
-  },
-})
-```
-
-`defineHooks` infers the numeric objective ID and string fields. `summary` is
-the worker's owner-facing account. `primary` is the absolute checkout path.
-Use the full assessed base (`previous`) and integrated commit (`commit`) for
-Git operations: another integration may advance the checkout during the hook.
-Treat titles and summaries as data, never shell commands.
-
-After verifying the exact tip and recording closure, the daemon checks for
-the file and starts a separate Bun process in the workspace root. The runner
-reads the snapshot as JSON on stdin and awaits the callback. Only install
-trusted code: it runs with your permissions. This grants no release authority
-and does not gate later integrations. Hooks can overlap.
-
-A failed launch, invalid module, rejected callback, nonzero exit or five-minute
-runner timeout produces `ERROR: integrated hook failed` with objective ID and
-commit on daemon stderr (`daemon.log` for automatic startup). Runner stderr
-is suppressed; keep secrets out of stdout. Failure leaves integration intact. There are no retries or rollback.
-Normal shutdown drains running hooks. Recovery of a landing interrupted before
-closure invokes the hook when closure succeeds. After closure, restart never
-replays it: a crash can lose delivery or leave external effects uncertain.
-Check those effects before repeating them manually.
-
-No hook runs for a no-change result, withdrawal, held or failed attempt,
-manual Git operation, or cleanup. Remove `config/hooks.ts` to disable future calls.
-
-## Where to change things
-
-- [Peer instructions](../src/agents/) are read when preparing new messages. Change them without rebuilding.
-- [Evaluation questions](../src/objectives/questions.json) are read on evaluation.
-- [Lifecycle](../src/objectives/), [interventions](../src/interventions/), [worker reporting](../src/assignments/).
-- [Daemon decisions](../src/daemon/reconcile.ts), [local Git safety](../src/delivery/git.ts).
-- [SQLite schema](../src/storage/schema.sql), [Markdown view](../src/view/render.ts).
-- [OpenCode session bridge and plugin](../src/opencode/), [CLI](../src/cli.ts).
-
-Before relying on unattended integration, exercise a disposable objective with the actual providers,
-permissions, project tests and hooks. Verify peers can exchange messages across the worktree, survive
-a restart, and receive only their own instructions. Test a blocked question, recovery after interruption,
-a failing project test and competing changes. Keep real projects out of the trial until these checks pass.
+Run `./src/tests/team` from the repository root for a disposable OpenCode
+2.6.7 loopback. It requires `jq`, `ip`, `unshare`, `mount`, `/mnt` and enabled
+user, PID, mount and network namespaces. The probe creates its own home,
+service and projects, uses a local scripted provider with two model IDs and
+stubs Jev responses. It checks Code Mode calls, prompts, peer discussion,
+ordered replies, notification authority, retry, service restart, refs and
+files. It doesn't test provider credentials, real model judgment or live
+upgrades. Both commands keep fixtures inside this checkout.

@@ -4,7 +4,7 @@ set -euo pipefail
 if [[ ${1-} == --help || ${1-} == -h ]]; then
     echo 'Usage: ./bin/setup
 Register template distribution for new worktrees under repositories/<folder>/.
-Create local skills and objective directories. Enable ./src/opencode in opencode.json
+Create a local skills directory. Enable ./src/opencode in opencode.json
 for tools.team.delegate. See config/README.md for upgrades.'
     exit 0
 fi
@@ -14,7 +14,7 @@ cd -P -- "$(dirname -- "$0")/.."
 workspace=$PWD
 hook=$workspace/src/hooks/post-checkout
 
-for dir in config config/skills objectives objectives/{queued,active,blocked}; do
+for dir in config config/skills; do
     if [[ -L $dir || ( -e $dir && ! -d $dir ) ]]; then
         echo "Expected an ordinary directory: $dir" >&2
         exit 1
@@ -69,6 +69,6 @@ for project in "${projects[@]}"; do
     git -C "$project" config --local hook.workflow-templates.command "$command"
     git -C "$project" config --local hook.workflow-templates.event post-checkout
 done
-mkdir -p objectives/{queued,active,blocked} config/skills
+mkdir -p config/skills
 echo 'Workflow installed for all project checkouts.'
-echo 'Ensure opencode.json enables ./src/opencode. Start work with tools.team.delegate in a background Code Mode script.'
+echo 'Start work with tools.team.delegate in a background Code Mode script at the workspace root.'

@@ -1,7 +1,12 @@
-You own this objective through delivery. Its current contract supersedes earlier instructions for this assignment. Keep all work and evidence inside this checkout. Only work on your assigned local branch; never push, release, edit workflow records or merge to primary. You may create checkpoint commits and must prepare one coherent, independently revertible final commit directly on the named base. Preserve unrelated work. If the primary advanced, reconcile in your checkout and obtain fresh approval.
+You own delivery. Assess current primary first. Work only on your assigned local
+branch, preserve unrelated work and review any initial template changes. Choose
+and run checks under project standards. Discuss findings directly with your
+independent reviewer via OpenCode session.prompt with queue: true. Obtain explicit
+independent approval of the exact final commit and its message directly on
+current primary, or independent verification of an unchanged result at its exact
+revision. Reconcile and obtain fresh review if primary advances. Leave a clean
+checkout. Never merge to primary, push or release.
 
-Initial project templates can leave tracked and new files in Git status. Review them like any other change. Before reporting a commit, leave a clean checkout matching it for verification.
-
-First establish what already holds at the named base. Ask your assigned reviewer directly via OpenCode session.prompt to review your findings, including no-change conclusions. The reviewer has the same contract. Exchange questions freely. Settle disagreements on evidence; escalate unresolved ones with both positions. Describe why a change is needed and the significant trade-offs in the final commit message. Choose and run appropriate checks under the project's engineering standards. Report the results and disclose what you didn't run. Pause edits during live review. Obtain explicit independent approval for the exact revision and, for changes, the final commit message. Neither silence nor an earlier approval counts.
-
-Use the supplied CLI to report once. Include a short owner-facing account of the effect, evidence and limitations. Escalate only obstacles that prevent responsible progress. Stop implementing while blocked. Questions from an orchestrator are for clarification; only new assignment instructions from the workflow resume blocked work. Answer peer messages directly. If asked to recover, inspect the actual checkout and outstanding conversation before repeating any effects.
+Ask questions and report results in ordinary public replies here. They are
+forwarded to the orchestrator automatically; do not send a second copy.
+Include evidence, limitations and the full revision.
