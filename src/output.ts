@@ -46,6 +46,7 @@ function status(s: Status) {
 
 function objective(o: Summary | Detail) {
   const rows = [`#${o.id} rev ${o.revision} ${o.state} (${o.repository}): ${o.title}`]
+  if (o.waiter) rows.push(`  Waiter: ${o.waiter}`)
   const b = "contract" in o ? o.intervention : o.attention
   if (b) {
     rows.push(`  ${b.ref} · Question: ${b.question}`)

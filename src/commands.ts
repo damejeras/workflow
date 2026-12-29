@@ -41,7 +41,7 @@ export function mutation(store: Store, c: Command) {
 function change(store: Store, c: Command) {
   const { action, target, args } = c
   const { db } = store
-  if (action === "report") return report(store, c)
+  if (action === "report" || action === "verdict") return report(store, c)
   switch (action) {
     case "revise":
     case "withdraw":

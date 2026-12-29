@@ -22,6 +22,11 @@ export interface Objective {
   contract: string
   revision: number
   origin: string
+  team?: boolean
+  prepared?: string[]
+  verdict?: { round: string; base: string; commit?: string; evidence: string }
+  alert?: "permission" | "idle"
+  activity?: number
   worker: string
   reviewer: string
   workerModel: string
@@ -89,7 +94,7 @@ export function attention(o: Objective, question: string, recommendation?: strin
 export function dispatch(o: Objective, instruction: string) {
   o.round = token("work_")
   o.instruction = instruction
-  o.assessment = undefined
+  o.assessment = o.verdict = o.alert = o.activity = undefined
   o.nudge = undefined
   o.nudges = 0
   o.dispatch = undefined

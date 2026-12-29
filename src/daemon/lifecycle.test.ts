@@ -1,3 +1,4 @@
+import { waiter } from "../opencode/waiter"
 import { afterEach, expect, spyOn, test } from "bun:test"
 import {
   copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
@@ -34,7 +35,7 @@ async function offline() {
   throw new Error("offline")
 }
 
-async function fixture() {
+async function fixture(legacy = true) {
   const root = mkdtempSync(join(tmpdir(), "workflow-test-"))
   mkdirSync(join(root, "config"))
   roots.push(root)
@@ -58,6 +59,8 @@ async function fixture() {
     async root(id) {
       return [A, B, C].includes(id)
     },
+    async retire() {},
+    async inspect(id) { expect(peers.has(id)).toBe(true) },
     async ensure({ id }) {
       peers.add(id)
     },
@@ -93,7 +96,7 @@ async function fixture() {
     return api.handle({ action, target, session, args: ordinary ? args : { request: token(), ...args } })
   }
   const create = { contract }
-  await request("delegate", "shop", create)
+  if (legacy) await request("delegate", "shop", create)
   const tick = async () => {
     await api.engine.tick()
     api.publish()
@@ -912,7 +915,7 @@ test("upgrade preserves live blocks, worker receipts and legacy unread completio
   const { db } = t.api.engine.store
   const ref = t.current().intervention!.ref
   // Recreate the exact previous schema, including an already injected notice.
-  db.exec(`DROP TABLE inbox;
+  db.exec(`DROP TABLE rejections; DROP TABLE reservations; DROP TABLE teams; DROP TABLE inbox;
     INSERT INTO events(session,objective,kind,message,injected) VALUES
       ('ses_anna',1,'blocked','msg_old',1), ('ses_anna',9,'integrated',NULL,0);
     INSERT INTO accounts VALUES (9,'previous summary')`)
@@ -939,4 +942,214 @@ test("overlapping receive during root verification cannot steal a ready question
   await expect(t.request("receive")).rejects.toThrow("already pending")
   check.resolve(true)
   expect((await first).updates[0].question).toBe("Ready?")
+})
+
+const handles: ReturnType<typeof waiter>[] = []
+afterEach(() => {
+  for (const handle of handles.splice(0)) handle.close()
+})
+
+function leaseFor(signal: AbortSignal, root: string) {
+  const handle = waiter(signal, root)
+  handles.push(handle)
+  return handle
+}
+
+async function background() {
+  const t = await fixture(false)
+  const controller = new AbortController()
+  const lease = leaseFor(controller.signal, t.root)
+  const args = { contract, invocation: "call", waiter: lease.key }
+  const delegate = (changes = {}) => t.request("team", "shop", { ...args, ...changes })
+  const watch = (observed = "", id = "1") => t.request("watch", id, { ...args, observed })
+  const dispatch = async () => {
+    await delegate()
+    await t.tick()
+    const { notice, text } = await watch()
+    expect(text).toContain(t.current().reviewer)
+    expect(text).toContain(t.current().worker)
+    expect(text).toContain(join(t.root, "repositories/shop", t.current().name))
+    expect(t.messages.size).toBe(0)
+    await watch(notice)
+    await t.tick()
+    expect(t.current().phase).toBe("working")
+    expect(t.messages.size).toBe(2)
+  }
+  const approve = async (commit?: string, base = t.current().base!) => {
+    const evidence = { base, approved: "true", evidence: "verified", round: t.current().round,
+      ...(commit ? { commit } : { satisfied: base }) }
+    await t.request("verdict", "1", evidence, t.current().reviewer)
+    await t.report({ ...evidence, account: "done" })
+  }
+  return { t, args, controller, delegate, watch, dispatch, approve }
+}
+
+test("team screening and concurrent admission bind exact text, caller and invocation", async () => {
+  const { t, delegate, watch } = await background()
+  await expect(delegate({ contract: "no title", force: "true" })).rejects.toThrow("heading")
+  t.jev.ask = offline
+  await expect(delegate({ force: "true" })).rejects.toThrow("offline")
+  t.jev.ask = async () => []
+  await expect(delegate({ force: "true" })).rejects.toThrow("Jev")
+  t.jev.ask = async text => {
+    expect(text).toBe(contract)
+    const scores = passing()
+    scores[0].probability = 0
+    return scores
+  }
+  expect(await delegate()).toEqual({ concerns: ["The intended result may be unclear."] })
+  expect(t.current()).toBeUndefined()
+  await expect(delegate({ force: "true" })).rejects.toThrow("different input")
+  const calls = await Promise.allSettled(["a", "b"].map(invocation => delegate({ invocation, force: "true" })))
+  expect(calls.filter(r => r.status === "fulfilled")).toHaveLength(1)
+  expect(String(calls.find(r => r.status === "rejected")!.reason)).toContain("Duplicate objective #1")
+  const invocation = calls[0].status === "fulfilled" ? "a" : "b"
+  expect(await delegate({ invocation, force: "true" })).toEqual({ id: 1 })
+  await expect(delegate({ invocation })).rejects.toThrow("different input")
+  t.jev.ask = async () => passing()
+  expect(await delegate({ invocation: "second", contract: contract + "\nSecond authorized check" })).toEqual({ id: 2 })
+  await t.tick()
+  const first = await watch()
+  const second = await watch("", "2")
+  expect(first.notice).not.toBe(second.notice)
+  await watch(second.notice)
+  await watch(second.notice, "2")
+  t.restart()
+  await t.tick()
+  expect(t.current().phase).toBe("dispatch")
+  expect(t.api.engine.store.get(2)!.phase).toBe("working")
+  expect(t.messages.size).toBe(2)
+})
+
+test("expired notice cannot dispatch; retry gets new ID; cleanup preserves changed work", async () => {
+  const { t, delegate, watch } = await background()
+  await delegate()
+  await t.tick()
+  const path = join(t.root, "repositories/shop", t.current().name, "precious")
+  writeFileSync(path, "keep")
+  const { notice } = await watch()
+  t.api.engine.store.db.run("UPDATE teams SET deadline=1")
+  await expect(watch(notice)).rejects.toThrow("expired")
+  await t.tick()
+  expect(t.messages.size).toBe(0)
+  expect(readFileSync(path, "utf8")).toBe("keep")
+  expect((await t.request("list")).cleanup).toHaveLength(1)
+  expect(await delegate({ invocation: "fresh" })).toEqual({ id: 2 })
+  await expect(watch(notice)).rejects.toThrow("expired")
+})
+
+test("cancellation after observation before dispatch releases untouched checkout", async () => {
+  const { t, delegate, controller, watch } = await background()
+  await delegate()
+  await t.tick()
+  const path = join(t.root, "repositories/shop", t.current().name)
+  await watch((await watch()).notice)
+  controller.abort()
+  await t.tick()
+  expect(t.messages.size).toBe(0)
+  expect(existsSync(path)).toBe(false)
+  expect(await delegate({ invocation: "fresh", waiter: leaseFor(new AbortController().signal, t.root).key })).toEqual({ id: 2 })
+})
+
+test("only matching verdict and worker can close, primary advance fences both and replay survives restart", async () => {
+  const { t, dispatch, delegate, watch, approve } = await background()
+  await dispatch()
+  const { worker, reviewer, round } = t.current()
+  const args = { base: t.base, round, approved: "true", account: "ok", evidence: "ok", satisfied: t.base }
+  await expect(t.report(args)).rejects.toThrow("matching")
+  await expect(t.request("verdict", "1", args, worker)).rejects.toThrow("unassigned")
+  await t.request("verdict", "1", args, reviewer)
+  await expect(t.report({ ...args, satisfied: "", commit: "a".repeat(40) })).rejects.toThrow("matching")
+  await t.report(args)
+  git(t.primary, "commit", "-qm", "advance", "--allow-empty")
+  await t.tick()
+  await t.tick()
+  expect(t.current().round).not.toBe(round)
+  expect(t.current().verdict).toBeUndefined()
+  await expect(t.request("verdict", "1", args, reviewer)).rejects.toThrow("Obsolete")
+  await approve()
+  await t.tick()
+  t.restart()
+  expect(await delegate()).toEqual({ id: 1 })
+  expect(await watch()).toEqual({ result: { unchanged: git(t.primary, "rev-parse", "HEAD") } })
+  await expect(delegate({ invocation: "other" })).rejects.toThrow("unchanged")
+})
+
+test("loss at final primary read blocks landing; explicit single recovery after restart returns commit", async () => {
+  const { t, controller, dispatch, approve, delegate } = await background()
+  await dispatch()
+  const path = join(t.root, "repositories/shop", t.current().name)
+  git(path, "commit", "-qm", "reviewed message", "--allow-empty")
+  const commit = git(path, "rev-parse", "HEAD")
+  await approve(commit)
+  const project = t.api.engine.git(t.primary)
+  const primary = project.primary
+  let reads = 0
+  project.primary = async () => {
+    const tip = await primary()
+    if (++reads === 2) controller.abort()
+    return tip
+  }
+  await t.tick()
+  expect(t.current().phase).toBe("assess")
+  t.restart()
+  await t.tick()
+  expect(git(t.primary, "rev-parse", "HEAD")).toBe(t.base)
+  expect((await t.request("list")).objectives[0].waiter).toContain("missing")
+  expect((await t.request("show", "1")).waiter).toContain("missing")
+  const key = () => leaseFor(new AbortController().signal, t.root).key
+  await expect(delegate({ invocation: "fresh", waiter: key() })).rejects.toThrow("Duplicate")
+  const recovery = { waiter: key() }
+  await expect(t.request("recover", "1", recovery, B)).rejects.toThrow("direction")
+  await t.request("recover", "1", { ...recovery, direction: "owner confirms" }, B)
+  await expect(t.request("recover", "1", { waiter: key(), unexpected: "true" }, C)).rejects.toThrow("Already")
+  t.restart()
+  await t.tick()
+  expect(git(t.primary, "rev-parse", "HEAD")).toBe(commit)
+  expect(await t.request("watch", "1", recovery, B)).toEqual({ result: { commit } })
+})
+
+test("late hold prevents no-change closure, revision supersedes wait and requires new verdict", async () => {
+  const { t, dispatch, approve, watch } = await background()
+  await dispatch()
+  await approve()
+  const project = t.api.engine.git(t.primary)
+  const primary = project.primary
+  let reads = 0
+  project.primary = async () => {
+    if (++reads === 2) await t.request("hold", "", { reason: "late" })
+    return primary()
+  }
+  await t.tick()
+  expect(t.current().phase).toBe("assess")
+  await t.request("revise", "1", { contract: "# Revised", revision: "1" })
+  await expect(watch()).rejects.toThrow("Superseded")
+  expect(t.current().verdict).toBeUndefined()
+  await t.request("recover", "1", { waiter: leaseFor(new AbortController().signal, t.root).key, unexpected: "true" }, B)
+  await t.tick()
+  expect(t.current().phase).toBe("working")
+  await t.request("withdraw", "1", { revision: "2" })
+  await t.tick()
+  expect(t.current()).toBeUndefined()
+})
+
+test("one alert per idle or permission episode, no nudge over pending questions", async () => {
+  const { t, dispatch } = await background()
+  await dispatch()
+  const o = t.current()
+  o.updated = 1
+  t.api.engine.store.save(o)
+  const alerts: string[] = []
+  t.sessions.send = async (session, _, text) => { expect(session).toBe(A); alerts.push(text) }
+  const status = { waiting: false, pending: true, running: false, updated: 1 }
+  t.sessions.status = async () => status
+  await t.tick()
+  await t.tick()
+  expect(alerts).toHaveLength(1)
+  status.updated++
+  status.waiting = true
+  await t.tick()
+  await t.tick()
+  expect(alerts).toHaveLength(2)
+  expect(t.current().intervention).toBeUndefined()
 })

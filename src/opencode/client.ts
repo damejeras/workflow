@@ -116,6 +116,30 @@ export function client(request = api) {
       }
     },
 
+    async retire(id: string, directory: string, objective: number) {
+      const path = sessionPath(id)
+      const info = await data<Session>(path)
+      if (info.id !== id || info.location.directory !== directory ||
+          info.metadata?.workflow?.objective !== objective || info.parentID || info.fork)
+        throw new Error(`Preserving unexpected session ${id}`)
+      if (await pending(`${path}/message`) || await pending(`${path}/inbox`) ||
+          Object.hasOwn(await data<object>("session/active"), id))
+        throw new Error(`Preserving activity in ${id}`)
+      if (info.time.archived !== undefined) return
+      // Archive instead of deleting history: a prompt might arrive during the request.
+      const proc = Bun.spawn(["opencode", "api", "patch", `/api/${path}`, "--data", '{"archived":true}'],
+        { stdout: "ignore", stderr: "ignore", timeout: 15_000 })
+      if (await proc.exited) throw new Error(`Could not archive ${id}`)
+    },
+
+    async inspect(id: string, directory: string) {
+      const path = sessionPath(id)
+      const info = await data<Session>(path)
+      const messages = await data<{ id: string; sessionID?: string }[]>(`${path}/message`)
+      if (info.id !== id || info.location.directory !== directory || !Array.isArray(messages) ||
+          messages.some(m => !m.id.startsWith("msg_") || (m.sessionID && m.sessionID !== id))) throw new Error("Unresolvable assignment session")
+    },
+
     async status(session: string) {
       const path = sessionPath(session)
       const [info, inbox, permission, form, active] = await Promise.all([

@@ -31,18 +31,22 @@ export class Store {
       expected.exec(events)
       const legacy = shape(expected)
       expected.exec(inbox)
+      const previous = shape(expected)
+      const team = readFileSync(`${import.meta.dir}/team.sql`, "utf8")
+      expected.exec(team)
       if (version(this.db) !== 0 || version(expected) !== 0)
         throw new Error("Unsupported workflow state version; expected 0")
       const actual = shape(this.db)
-      if (actual !== "[]" && actual !== legacy && actual !== shape(expected))
+      if (actual !== "[]" && actual !== legacy && actual !== previous && actual !== shape(expected))
         throw new Error("Incompatible workflow state schema")
-      if (actual === "[]" || actual === legacy)
+      if (actual !== shape(expected))
         this.db.transaction(() => {
           if (actual === "[]") {
             this.db.exec(schema)
             this.db.exec(events)
           }
-          this.db.exec(inbox)
+          if (actual !== previous) this.db.exec(inbox)
+          this.db.exec(team)
         })()
       this.db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000")
     } catch (error) {
@@ -103,6 +107,11 @@ export class Store {
   }
 
   close(o: Objective, text: string, cleanupCommit?: string) {
+    if (o.team) {
+      const result = o.phase === "withdrawing" ? { error: "Withdrawn" }
+        : o.assessment!.commit ? { commit: o.assessment!.commit } : { unchanged: o.assessment!.base }
+      this.db.run("UPDATE teams SET outcome=?, waiter=NULL WHERE id=?", [JSON.stringify(result), o.id])
+    }
     if (o.phase === "withdrawing") this.changed?.()
     else this.notify(o.id, o.phase === "landing" ? "integrated" : "satisfied", o.assessment!.account)
     this.db.run("INSERT INTO accounts VALUES (?,?)", [o.id, `${o.name} (${o.repository}): ${text}`])

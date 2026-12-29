@@ -60,7 +60,10 @@ function serve() {
         const job = service.handle(command, req.signal)
         jobs.add(job)
         try {
-          return Response.json({ result: await job })
+          const result = await job
+          if (!stopping && ((command.action === "team" && result.id) ||
+              (command.action === "watch" && result.ready))) poll()
+          return Response.json({ result })
         } finally {
           jobs.delete(job)
         }
@@ -114,6 +117,7 @@ function serve() {
     clearInterval(interval)
     clearInterval(watch)
     await Promise.allSettled([...jobs, checking])
+    if (stopped()) store.db.run("UPDATE teams SET waiter=NULL WHERE outcome IS NULL")
     await server.stop()
     store.db.close()
     if (next && !stopped()) {

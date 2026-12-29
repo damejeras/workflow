@@ -9,7 +9,71 @@ objectives/active/011-order-retries.md       → repositories/shop/011-order-ret
 objectives/blocked/009-data-retention.md
 ```
 
-## Work with your orchestrator
+## One background team call
+
+With explicit owner authorization and the workspace plugin enabled, use Code Mode
+in the independent root session. For example, with a complete contract in a file:
+
+```js
+// @options: {"background": true}
+const objective = await Bun.file("invoice-download.md").text()
+return await tools.team.delegate({ repository: "shop", objective })
+```
+
+Use `search("team.delegate")` for the schema. Pass the exact folder and Markdown
+including its heading. Jev concerns return `{concerns: [...]}`; improve the text
+or explicitly set `force: true` for a quality exception. Screening errors still fail.
+Keep the script in the background so the orchestrator can receive the unique team
+notice. The plugin checks for its text and metadata in that session's model input
+before dispatch. A notice names the workflow ID, two OpenCode session IDs and
+absolute worktree. A reservation expires after 60 seconds without observation;
+discard stale notices and verify with `./bin/wf show ID`. An expired unstarted
+attempt permits a fresh call. The daemon archives empty sessions and checks the
+worktree before cleanup. Inspect failures with `./bin/wf list`.
+
+Open the two sessions by ID. Clarify via ordinary queued `session.prompt` messages
+while the script waits. Label sender and team; these messages carry no owner
+authority. The reviewer can read the original reply by worker session and message
+ID. Only `wf revise` changes a contract, with explicit authorization and screening.
+For a genuine block, use `wf show` and resolve the outstanding question before
+recovery. Permission and inactivity notices ask you to inspect both sessions;
+check pending questions before nudging anyone.
+
+The worker and reviewer record matching reports separately. The daemon checks
+their round, base, exact commit (which binds its message) or unchanged primary,
+then handles local integration. Success is just `{commit: sha}` or `{unchanged: sha}`.
+Idle sessions, approval chat and a pending hold cannot finish the call.
+CLI-only work keeps its original reporting and inbox protocol.
+
+### Recover a lost team call
+
+* Check `./bin/wf list` and `./bin/wf show ID` for the waiter, both sessions,
+  any hold and the latest revision. Daemon upgrades preserve a live waiter.
+  OpenCode and the daemon need the same Linux PID namespace and access to
+  `/proc/<pid>/fd`. The call holds a unique unlinked descriptor, closed on
+  cancellation or process exit. Until durable landing intent, losing it
+  prevents integration. After intent, check the actual outcome before acting.
+* After deliberate cancellation, a stop or uncertain loss, obtain **fresh owner
+  direction**. In an eligible root run `./bin/wf recover 14 --direction 'Owner
+  confirmed continuation of #14 after cancellation'` as a background shell with
+  no timeout. For a **known unexpected** loss only, `./bin/wf recover 14
+  --unexpected` attests that existing authority still applies. These attestations
+  rely on the same local operator trust as delegation. Recovery waits for and
+  prints the result; it can also retrieve a recorded result after a lost reply.
+  Only one waiter may be active. Tell the worker where to send new questions
+  if the orchestrator changed.
+* An authorized revision supersedes the old wait. After `wf revise`, use
+  `wf recover ID --direction '...'` with the owner's revision instruction.
+  Withdraw an unstarted reservation before replacing it. `wf withdraw` stops
+  the assignment; inspect retained work before cleanup.
+* Retrying the identical invocation preserves identity. A fresh call matching
+  a reserved project and exact text reports the prior ID and state or outcome.
+  Never use matching text to restart stopped work. A genuinely new repeat needs
+  owner authorization and a distinct contract explaining why.
+
+## CLI delegation
+
+
 
 Start OpenCode in the workspace root. Any independent, unarchived root session
 outside an engineering assignment can orchestrate work. Terminals and subagents
@@ -47,7 +111,7 @@ Only quality findings can be overridden. An unavailable or invalid evaluation st
 If false positives recur, present evidence to the owner and obtain explicit approval before
 changing Jev’s configuration or commissioning a change.
 
-Every successful delegation creates fresh work, follows it and returns after admission.
+Every successful CLI delegation creates fresh work, follows it and returns after admission.
 Inspect after a lost reply before delegating again. Pass `--after 5,7` to wait for earlier
 objectives in any repository of this workspace. Use `./bin/wf show 11 --follow`
 to inspect and follow existing work, including any current question. Repeating it

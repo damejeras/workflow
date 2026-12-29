@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { readFileSync } from "node:fs"
 import { parseArgs } from "node:util"
+import { wait } from "./opencode/wait"
 import { print } from "./output"
 import { caller, prepareDirectory, root, socket } from "./settings"
 import { connect, control, launch, log, resume, stopped } from "./daemon/control"
@@ -43,6 +44,8 @@ Other mutations require --request ID; reuse only for identical retries:
                                       the account or explicit acknowledgment
   hold --reason TEXT | clear-hold REF --evidence TEXT
   retry-cleanup NAME
+  recover ID (--direction TEXT | --unexpected)   Wait again after team caller loss
+  verdict ID --round TOKEN ...        Team reviewer only
   report ID --round TOKEN ...         Worker only; follow assignment instructions
 
 Use --json for complete results. No request ID for delegate, receive or respond.`
@@ -74,6 +77,10 @@ async function run() {
   }
   if (action === "delegate") options.after = { type: "string" }
   if (action === "delegate" || action === "revise") options.force = { type: "boolean" }
+  if (action === "recover") {
+    options.direction = { type: "string" }
+    options.unexpected = { type: "boolean" }
+  }
   if (action === "show") options.follow = { type: "boolean" }
   options.json = { type: "boolean" }
   const { values: { json, ...values }, positionals } = parseArgs({ args: argv, allowPositionals: true, options })
@@ -93,6 +100,10 @@ async function run() {
   if (args.file) {
     args.contract = args.file === "-" ? await Bun.stdin.text() : readFileSync(args.file, "utf8")
     delete args.file
+  }
+  if (action === "recover") {
+    const result = await wait({ action, target, session: caller, args }, new AbortController().signal)
+    return console.log(JSON.stringify(result))
   }
   await connect(action)
   const response = await fetch("http://localhost/", {

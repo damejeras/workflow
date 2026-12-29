@@ -1,3 +1,4 @@
+import { admit, recover, watch } from "./teams"
 import { join } from "node:path"
 import { log } from "./control"
 import { mutation } from "../commands"
@@ -44,23 +45,30 @@ export class Service {
       throw new Error(`Unknown operation: ${action}`)
     if (args.takeover !== undefined) throw new Error("Unknown option --takeover")
     if (action === "list") return { ...overview(store), viewError: this.viewError }
-    if (action === "show" && args.follow === undefined) return describe(find(store, target))
+    if (action === "show" && args.follow === undefined) return describe(find(store, target), store)
     if (action === "status")
       return { workspace: root, state: "running", pid: process.pid, log, viewError: this.viewError, hold: store.hold() }
     if (!/^ses_[a-zA-Z0-9_-]+$/.test(session)) throw new Error("Run in OpenCode")
-    const submission = action === "delegate" || action === "revise"
+    const submission = action === "team" || action === "delegate" || action === "revise"
     if (args.force !== undefined && !submission)
       throw new Error("--force applies only to delegate and revise")
     async function requireRoot() {
       if (!(await sessions.root(session, root)))
         throw new Error("Expected an independent workspace root session")
     }
+    if (action === "watch") return watch(this.engine, c)
+    if (action === "team" || action === "recover") {
+      await requireRoot()
+      const result = action === "team" ? await admit(this.engine, c, this.ask) : recover(this.engine, c)
+      this.publish()
+      return result
+    }
     if (action === "show") {
       await requireRoot()
       return store.db.transaction(() => {
         const o = find(store, target)
         store.subscribe(session, o.id)
-        return { ...describe(o), following: true }
+        return { ...describe(o, store), following: true }
       })()
     }
     const screen = async () => {
@@ -89,7 +97,7 @@ export class Service {
     const change = mutation(store, c)
     const prior = change.replay()
     if (prior) return prior
-    if (action !== "report") await requireRoot()
+    if (action !== "report" && action !== "verdict") await requireRoot()
     if (submission) {
       try {
         await screen()
@@ -107,7 +115,7 @@ export class Service {
     if (
       busy.has(Number(target)) &&
       !changingAssessment &&
-      !["report", "ack"].includes(action)
+      !["report", "verdict", "ack"].includes(action)
     ) {
       const prior = submission && change.replay()
       if (prior) return prior

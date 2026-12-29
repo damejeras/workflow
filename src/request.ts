@@ -1,3 +1,4 @@
+import { waiting } from "./storage/team"
 import type { Store } from "./storage/store"
 import { progress, state, type Objective } from "./objectives/objective"
 
@@ -13,9 +14,10 @@ export function requireText(text: string | undefined, field: string) {
   return text
 }
 
-export function describe(o: Objective) {
+export function describe(o: Objective, store: Store) {
   return {
     id: o.id,
+    waiter: waiting(store, o),
     name: o.name,
     repository: o.repository,
     title: o.title,

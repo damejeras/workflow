@@ -5,7 +5,10 @@ import { attention } from "../objectives/objective"
 export function report(store: Store, c: Command) {
   const { args } = c
   const o = find(store, c.target)
-  if (o.worker !== c.session || o.round !== args.round || o.phase !== "working" || o.intervention)
+  const reviewing = c.action === "verdict"
+  if (reviewing && (!o.team || o.worker === o.reviewer || args.question))
+    throw new Error("Expected independent team verdict")
+  if ((reviewing ? o.reviewer : o.worker) !== c.session || o.round !== args.round || o.phase !== "working" || o.intervention)
     throw new Error("Obsolete or unassigned report. Check the current instructions.")
   if (args.question) {
     attention(o, requireText(args.question, "--question"), args.recommendation, true)
@@ -17,6 +20,13 @@ export function report(store: Store, c: Command) {
       throw new Error("Incorrect assessed base")
     if (args.commit && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(args.commit))
       throw new Error("Expected a full commit ID")
+    if (reviewing) {
+      o.verdict = { base, round: o.round, commit: args.commit, evidence: requireText(args.evidence, "--evidence") }
+      store.save(o)
+      return { id: o.id, accepted: true }
+    }
+    if (o.team && (o.verdict?.round !== o.round || o.verdict.base !== base || o.verdict.commit !== args.commit))
+      throw new Error("Missing matching independent reviewer verdict for this round")
     o.assessment = {
       commit: args.commit,
       base,

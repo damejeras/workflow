@@ -5,7 +5,7 @@
 **Existing `repositories/<folder>/main` layout:** keep your checkout and state.
 Use `./bin/wf status` after installing the update to activate the new CLI.
 Open assignments, sessions, blocked questions, receipts and pending accounts survive.
-The inbox is added transactionally on first startup. Each follower gets the current
+The team tables and any missing inbox are added transactionally on first startup. Each follower gets the current
 question, even if the old plugin showed a notice. Uninjected completions use the
 pending account where available; the previous format retained no summary after
 account acknowledgment. Legacy event rows remain intact. Older runtimes cannot
@@ -134,11 +134,16 @@ the state directory and restore compatible code. Never reset a version marker to
 
 Setup creates an ignored root `opencode.json` with `"plugins": ["./src/opencode"]`
 if missing. Setup leaves an existing file untouched and rejects the old plugin
-path. Add the plugin to enable static orchestration guidance, or omit
+path. Add the plugin to enable background teams and guidance, or omit
 it to use the CLI alone. With the plugin, independent root sessions receive
 [orchestration guidance](../src/opencode/orchestrator.md) on their first
 prompt, even offline. Project sessions use their own instructions.
-The plugin runs no workflow commands and inserts no dynamic status.
+See [background delegation and recovery](../objectives/README.md#one-background-team-call).
+The team tool contacts the local daemon and observes the invoking session's
+notice in the context hook. No background settings are changed.
+Run `./src/tests/team` with the same prerequisites as the context probe below
+to exercise Code Mode, a loopback provider, fake model catalog and Jev responses,
+direct clarification, daemon handover, parallel waits and restart recovery.
 
 ### Session inbox
 

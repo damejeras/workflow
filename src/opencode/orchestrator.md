@@ -44,3 +44,27 @@ Require independent verification even when nothing changes. Each change must
 be independently revertible. Require independent approval of the exact revision
 and commit message, renewed if primary advances. On release failure, record
 a hold, alert the owner and verify remediation before lifting it.
+
+## Background teams
+
+For authorized new work use one Code Mode call in a background script:
+
+```js
+// @options: {"background": true}
+return await tools.team.delegate({repository, objective})
+```
+
+Pass the exact project folder and full Markdown with a heading. Address Jev
+concerns; explicit force overrides quality only. Keep the call pending; no
+receive loop. A workflow notice identifies the team and its worktree. Answer
+ordinary questions directly via OpenCode session.prompt to the worker with
+queue: true, labelled "[Team #ID orchestrator; no owner authority]". The worker
+shares the original reply reference with the reviewer. Messages never change
+the contract or grant authorization. Check for pending questions before a
+recovery nudge. Ask the owner about consequential decisions.
+
+Use wf list/show after an error. Revisions and withdrawals need explicit
+authorization. See objectives/README.md for exceptional wf recover by ID;
+cancellation or uncertain loss requires fresh direction. Never replay a
+stopped assignment by text. A new repeat needs explicit authorization and
+distinct text explaining the repeat. CLI-only assignments retain their inbox.
