@@ -49,7 +49,6 @@ function serve() {
         if (req.method === "GET") {
           const path = new URL(req.url).pathname
           if (path === "/contact") await check()
-          if (path === "/context") void check()
           return new Response(null, { status: stopping || stopped() ? 503 : 204 })
         }
         if (req.method !== "POST") return new Response(null, { status: 405 })
@@ -57,8 +56,8 @@ function serve() {
         if (command.action === "status")
           return Response.json({ result: { ...await service.handle(command), update: updates.status() } })
         if (stopping || stopped())
-          return Response.json({ error: "Workflow draining; retry with identical input and the same request ID" }, { status: 503 })
-        const job = service.handle(command)
+          return Response.json({ error: "Workflow draining" }, { status: 503 })
+        const job = service.handle(command, req.signal)
         jobs.add(job)
         try {
           return Response.json({ result: await job })
@@ -111,6 +110,7 @@ function serve() {
   async function stop(next?: string) {
     if (stopping) return
     stopping = true
+    service.inbox.stop()
     clearInterval(interval)
     clearInterval(watch)
     await Promise.allSettled([...jobs, checking])

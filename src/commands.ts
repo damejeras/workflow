@@ -1,13 +1,12 @@
 import type { Store } from "./storage/store"
-import { requireText, type Command, type Config } from "./request"
+import { requireText, type Command } from "./request"
 import { digest } from "./objectives/evaluate"
-import { intervene } from "./interventions/resolve"
-import { create, revise } from "./objectives/create"
+import { revise } from "./objectives/create"
 import { report } from "./assignments/report"
 
 // All remote requests run outside this transaction. Store only minimal receipts,
 // never a completed contract or the contents of a peer's conversation.
-export function mutation(store: Store, c: Command, config: Config) {
+export function mutation(store: Store, c: Command) {
   const { db } = store
   const { session, action, args } = c
   const request = requireText(args.request, "--request (stable across retries)")
@@ -27,7 +26,7 @@ export function mutation(store: Store, c: Command, config: Config) {
   const commit = db.transaction(() => {
     const prior = replay()
     if (prior) return prior
-    const result = change(store, c, config)
+    const result = change(store, c)
     db.run("INSERT INTO receipts VALUES (?,?,?,?)", [
       session,
       request,
@@ -39,18 +38,14 @@ export function mutation(store: Store, c: Command, config: Config) {
   return { replay, commit }
 }
 
-function change(store: Store, c: Command, config: Config) {
+function change(store: Store, c: Command) {
   const { action, target, args } = c
   const { db } = store
   if (action === "report") return report(store, c)
   switch (action) {
-    case "create":
-      return create(store, c, config)
     case "revise":
     case "withdraw":
       return revise(store, c)
-    case "resolve":
-      return intervene(store, c)
     case "ack": {
       requireText(args.shown, "--shown (prior visible reply or owner acknowledgment)")
       if (!db.run("DELETE FROM accounts WHERE objective=?", [Number(target)]).changes)

@@ -54,7 +54,6 @@ async function fixture() {
   }
   const peers = new Set<string>()
   const messages = new Map<string, string>()
-  const wakes: { session: string; message: string; resume: boolean; delivery?: string }[] = []
   const sessions: Sessions = {
     async root(id) {
       return [A, B, C].includes(id)
@@ -62,11 +61,7 @@ async function fixture() {
     async ensure({ id }) {
       peers.add(id)
     },
-    async send(id, message, text, resume, delivery) {
-      if (!text) {
-        wakes.push({ session: id, message, resume, delivery })
-        return
-      }
+    async send(id, message, text) {
       expect(peers.has(id)).toBe(true)
       if (messages.has(message)) expect(messages.get(message)).toEqual(text)
       messages.set(message, text)
@@ -94,10 +89,11 @@ async function fixture() {
   }
   let api = service()
   function request(action: string, target = "", args: Record<string, string> = {}, session = A) {
-    return api.handle({ action, target, session, args: { request: token(), ...args } })
+    const ordinary = ["delegate", "respond", "receive"].includes(action)
+    return api.handle({ action, target, session, args: ordinary ? args : { request: token(), ...args } })
   }
-  const create = { repository: primary, request: "first", title: "Order retries", contract, authorized: "owner" }
-  await request("create", "", create)
+  const create = { contract }
+  await request("delegate", "shop", create)
   const tick = async () => {
     await api.engine.tick()
     api.publish()
@@ -117,7 +113,6 @@ async function fixture() {
     tick,
     peers,
     messages,
-    wakes,
     sessions,
     get api() {
       return api
@@ -130,28 +125,21 @@ async function fixture() {
   }
 }
 
-test("even one repository needs an exact ordinary primary path before evaluation", async () => {
+test("even one repository needs an exact folder name and ordinary primary before evaluation", async () => {
   const t = await fixture()
   await t.tick()
-  const { repository, ...args } = t.create
+  const repository = t.primary
   const folder = join(t.root, "repositories")
   symlinkSync("shop", join(folder, "alias"))
   git(repository, "worktree", "add", "-qb", "linked", join(folder, "linked/main"))
   git(t.root, "init", "-q", "outside/main")
   let calls = 0
   t.jev.ask = async () => { calls++; return passing() }
-  for (const path of [
-    undefined, "repositories/shop/main", `${repository}/`, `${repository}/../main`,
-    join(folder, "alias/main"), join(folder, "missing/main"), join(t.root, "outside/main"),
-    join(folder, "shop", t.current().name), join(folder, "linked/main"),
-  ]) {
-    await expect(t.request("create", "", {
-      ...args, request: "invalid", ...(path === undefined ? {} : { repository: path }),
-    })).rejects.toThrow()
-  }
+  for (const path of ["", ".", "..", "shop/", "shop/../shop", "repositories/shop/main", repository, "alias", "missing", "linked", "Shop"])
+    await expect(t.request("delegate", path, t.create)).rejects.toThrow()
   expect(calls).toBe(0)
   expect(t.api.engine.store.list()).toHaveLength(1)
-  await expect(t.request("revise", "1", { ...args, repository, revision: "1" })).rejects.toThrow("fixed")
+  await expect(t.request("revise", "1", { ...t.create, repository, revision: "1" })).rejects.toThrow("fixed")
 })
 
 test("a blocked landing fences only its repository across restart, reassessment and cleanup", async () => {
@@ -163,11 +151,11 @@ test("a blocked landing fences only its repository across restart, reassessment 
   git(repository, "config", "user.email", "test@example.invalid")
   git(repository, "config", "user.name", "Test")
   git(repository, "commit", "-qm", "billing", "--allow-empty")
-  const billing = await t.request("create", "", { ...t.create, request: "billing", repository })
+  const billing = await t.request("delegate", "billing service", t.create)
   expect(billing.id).toBe(2)
   expect(billing.repository).toBe(repository)
-  await t.request("create", "", { ...t.create, request: "more-shop" })
-  await t.request("create", "", { ...t.create, request: "ordered", after: "2" })
+  await t.request("delegate", "shop", t.create)
+  await t.request("delegate", "shop", { ...t.create, after: "2" })
   const get = (id: number) => t.api.engine.store.get(id)!
   const path = (id: number) => join(get(id).repository, "..", get(id).name)
   const approve = async (id: number) => {
@@ -295,7 +283,7 @@ test("a rejected hook leaves integration intact and a project hook cannot opt in
     for (const id of [1, 2]) {
       if (id === 2) {
         unlinkSync(file)
-        await t.request("create", "", { ...t.create, request: "second" })
+        await t.request("delegate", "shop", t.create)
       }
       await t.tick()
       const o = t.api.engine.store.get(id)!
@@ -327,7 +315,7 @@ test("a rejected hook leaves integration intact and a project hook cannot opt in
 
 test("creation reports only failed criteria and force only overrides quality findings", async () => {
   const t = await fixture()
-  const args = { ...t.create, contract: "  another contract\n", request: "ordinary" }
+  const args = { ...t.create, contract: "  # another contract\n" }
   const scores = passing()
   scores[0].probability = 0.69
   const submissions: string[] = []
@@ -338,29 +326,27 @@ test("creation reports only failed criteria and force only overrides quality fin
   }
   await expect(t.request("evaluate", "", { contract: args.contract })).rejects.toThrow("Unknown operation")
   scores[10].probability = 1
-  const error = await t.request("create", "", args).catch(e => e.message)
+  const error = await t.request("delegate", "shop", args).catch(e => e.message)
   expect(submissions).toEqual([args.contract])
   expect(error).toBe("The intended result may be unclear.\nIt may be unclear which cases qualify for special treatment.")
   expect(t.api.engine.store.list()).toHaveLength(1)
-  const forced = { ...args, request: "override", force: "true" }
-  await expect(t.request("create", "", forced, "ses_unknown")).rejects.toThrow("workspace root")
-  await expect(t.request("create", "", { ...forced, authorized: "" })).rejects.toThrow("authorized")
-  await expect(t.request("create", "", { ...forced, title: "a\nb" })).rejects.toThrow("one line")
-  expect((await t.request("create", "", forced)).id).toBe(2)
+  const forced = { ...args, force: "true" }
+  await expect(t.request("delegate", "shop", forced, "ses_unknown")).rejects.toThrow("workspace root")
+  await expect(t.request("delegate", "shop", { ...forced, contract: "no title" })).rejects.toThrow("heading")
+  expect((await t.request("delegate", "shop", forced)).id).toBe(2)
   let calls = 0
   t.jev.ask = async () => {
     calls++
     return offline()
   }
-  expect((await t.request("create", "", forced)).replay).toBe(true)
-  expect(calls).toBe(0)
-  await expect(t.request("create", "", { ...args, request: forced.request })).rejects.toThrow("reused")
+  await expect(t.request("delegate", "shop", forced)).rejects.toThrow("offline")
+  expect(calls).toBe(1)
   expect(t.api.engine.store.list()).toHaveLength(2)
 })
 
 test("even forced creation requires a complete valid Jev response", async () => {
   const t = await fixture()
-  const args = { ...t.create, request: "new", force: "true" }
+  const args = { ...t.create, force: "true" }
   const scores = passing()
   for (const invalid of [
     [], scores.slice(1), [...scores, scores[0]], [scores[1], ...scores.slice(1)],
@@ -368,10 +354,10 @@ test("even forced creation requires a complete valid Jev response", async () => 
     ...[-0.1, 1.1, NaN, Infinity, "1"].map(probability => [{ ...scores[0], probability }, ...scores.slice(1)]),
   ]) {
     t.jev.ask = async () => invalid
-    await expect(t.request("create", "", args)).rejects.toThrow("Jev")
+    await expect(t.request("delegate", "shop", args)).rejects.toThrow("Jev")
   }
   t.jev.ask = offline
-  await expect(t.request("create", "", args)).rejects.toThrow("offline")
+  await expect(t.request("delegate", "shop", args)).rejects.toThrow("offline")
   expect(t.api.engine.store.list()).toHaveLength(1)
 })
 
@@ -380,7 +366,7 @@ test("revision honors the configured minimum and preserves the assignment on rej
   await t.tick()
   const before = t.current()
   t.api.engine.config.jevThreshold = 0.8
-  const args = { revision: "1", authorized: "owner", contract: "amended", request: "edit" }
+  const args = { revision: "1", contract: "amended", request: "edit" }
   const scores = passing()
   scores[0].probability = 0.79
   t.jev.ask = async text => {
@@ -401,7 +387,7 @@ test("revision honors the configured minimum and preserves the assignment on rej
   expect(await t.request("revise", "1", { ...args, revision: "2", contract: "at cutoff" })).toEqual({ id: 1, revision: 3 })
   expect(t.current().revision).toBe(3)
 })
-test("creation is evaluated, idempotent and survives closure without keeping the contract", async () => {
+test("worker receipts and unread summaries survive closure", async () => {
   const t = await fixture()
   const events = recordIntegrations(t.root)
   const name = t.current().name
@@ -412,7 +398,7 @@ test("creation is evaluated, idempotent and survives closure without keeping the
   expect(t.messages.size).toBe(2)
   expect(existsSync(path("active"))).toBe(true)
   expect(existsSync(path("queued"))).toBe(false)
-  expect(await t.request("context", "", {}, t.current().reviewer)).toBe("")
+  await expect(t.request("receive", "", {}, t.current().reviewer)).rejects.toThrow("workspace root")
   const approved = {
     round: t.current().round,
     request: "nochange",
@@ -430,17 +416,12 @@ test("creation is evaluated, idempotent and survives closure without keeping the
   t.restart()
   expect(existsSync(path("active"))).toBe(false)
   expect(t.api.engine.store.list()).toHaveLength(0)
-  expect((await t.request("create", "", t.create)).replay).toBe(true)
   expect((await t.request("report", "1", approved, worker)).replay).toBe(true)
-  expect(await t.request("context")).toContain("accounts pending")
+  expect((await t.request("list")).accounts).toHaveLength(1)
   await t.request("ack", "1", { shown: "user acknowledged" }, B)
-  expect(t.wakes.map(w => w.session)).toEqual([A])
-  const notification = await t.request("context")
-  expect(notification).toContain('objective="1" type="satisfied"')
-  expect(notification).not.toContain("Already satisfied")
-  await t.request("context", "", { received: notification.match(/event id="(\d+)"/)[1] })
-  expect(await t.request("context")).toBe("")
-  const next = await t.request("create", "", { ...t.create, request: "second" })
+  expect(await t.request("receive")).toEqual({ updates: [{ objective: 1, kind: "satisfied", summary: "Already satisfied" }] })
+  expect(await t.request("receive")).toEqual({ updates: [] })
+  const next = await t.request("delegate", "shop", t.create)
   expect(next.id).toBe(2)
   expect(events()).toEqual([])
 })
@@ -459,13 +440,7 @@ test("a fresh root can amend a legacy held question and fence old approval", asy
   expect((await t.request("show", "1")).intervention).not.toHaveProperty("handler")
   expect((await t.request("list")).objectives[0].attention).not.toHaveProperty("heldSince")
   const revised = contract + "\nFailed checkouts do not count."
-  const answer = {
-    ref,
-    contract: revised,
-    decision: "Exclude failures",
-    basis: "owner answer",
-    authorized: "yes",
-  }
+  const answer = { ref, contract: revised, revision: "1" }
   const before = t.current()
   const scores = passing()
   scores[3].probability = 0.31
@@ -473,29 +448,23 @@ test("a fresh root can amend a legacy held question and fence old approval", asy
     expect(text).toBe(revised)
     return scores
   }
-  await expect(t.request("resolve", "1", answer, B)).rejects.toThrow("Information needed to check the work may be inaccessible.")
+  await expect(t.request("revise", "1", answer, B)).rejects.toThrow("Information needed to check the work may be inaccessible.")
   const forced = { ...answer, request: "decision", force: "true" }
-  await expect(t.request("resolve", "1", { ...forced, authorized: "" }, B)).rejects.toThrow("authorized")
   t.jev.ask = offline
-  await expect(t.request("resolve", "1", forced, B)).rejects.toThrow("offline")
+  await expect(t.request("revise", "1", forced, B)).rejects.toThrow("offline")
   expect(t.current()).toEqual(before)
   t.restart()
   t.jev.ask = async () => scores
-  expect(await t.request("resolve", "1", forced, B)).toEqual({ id: 1, revision: 2, resolved: true })
+  expect(await t.request("revise", "1", forced, B)).toEqual({ id: 1, revision: 2 })
   t.jev.ask = offline
-  expect((await t.request("resolve", "1", forced, B)).replay).toBe(true)
+  expect((await t.request("revise", "1", forced, B)).replay).toBe(true)
   t.jev.ask = async () => passing()
   await t.tick()
   expect(t.current().revision).toBe(2)
   expect([...t.messages.values()].filter((text) => text.includes(revised))).toHaveLength(2)
   await expect(t.report({ round: old.round, question: "obsolete" })).rejects.toThrow("Obsolete")
   await t.report({ question: "second" })
-  await expect(t.request("resolve", "1", answer, B)).rejects.toThrow("Stale")
-  t.jev.ask = offline
-  await t.request("resolve", "1", {
-    ref: t.current().intervention!.ref, decision: "retry", basis: "operational",
-    retry: "true",
-  }, B)
+  await expect(t.request("respond", ref, { answer: "old" }, B)).rejects.toThrow("Stale")
 })
 
 test("a lost prompt acknowledgment and restart reuse both peer and prompt identities", async () => {
@@ -530,12 +499,12 @@ test("resolving exhausted idle recovery delivers the decision to both peers acro
   const { ref } = t.current().intervention!
   const decision = "Resume from the existing checkout"
   const basis = "Both histories confirm the edits are intact"
-  const answer = { ref, decision, basis, retry: "true" }
-  await expect(t.request("resolve", "1", answer, worker)).rejects.toThrow("workspace root")
-  await expect(t.request("resolve", "1", { ...answer, ref: "int_old" })).rejects.toThrow("Stale")
-  await t.request("resolve", "1", answer, B)
+  const answer = { answer: decision + ". " + basis }
+  await expect(t.request("respond", ref, answer, worker)).rejects.toThrow("workspace root")
+  await expect(t.request("respond", "int_old", answer)).rejects.toThrow("Stale")
+  await t.request("respond", ref, answer, B)
   const accepted = t.current()
-  await expect(t.request("resolve", "1", { ...answer, decision: "Start over" })).rejects.toThrow("Stale")
+  await expect(t.request("respond", ref, answer)).rejects.toThrow("Stale")
   expect(t.current()).toEqual(accepted)
 
   const send = t.sessions.send
@@ -592,13 +561,7 @@ test("release holds survive restart and landing recovers after Git succeeded bef
   expect(t.current().phase).toBe("landing")
   expect(events()).toEqual([])
   t.restart()
-  await t.request("resolve", "1", {
-    ref: t.current().intervention!.ref,
-    authorized: "inspect",
-    basis: "checked Git",
-    decision: "retry",
-    retry: "true",
-  })
+  await t.request("respond", t.current().intervention!.ref, { answer: "Retry, checked Git" })
   await t.tick()
   expect(readFileSync(join(t.primary, "result"), "utf8")).toBe("verified")
   expect(git(t.primary, "rev-parse", "HEAD")).toBe(commit)
@@ -609,12 +572,12 @@ test("release holds survive restart and landing recovers after Git succeeded bef
   t.restart()
   await t.tick()
   expect(events()).toEqual([{
-    objective: { id: 1, title: t.create.title, summary },
+    objective: { id: 1, title: "Desired state", summary },
     primary: t.primary, previous: t.base, commit,
   }])
 })
 
-test("integration survives subscription cleanup, restart and ambiguous wake admission", async () => {
+test("integration survives subscription cleanup, restart and account acknowledgment", async () => {
   const t = await fixture()
   const other = "ses_other"
   t.sessions.root = async () => true
@@ -629,100 +592,15 @@ test("integration survives subscription cleanup, restart and ambiguous wake admi
   await t.tick()
   expect(git(t.primary, "rev-parse", "HEAD")).toBe(commit)
   expect(t.api.engine.store.db.query("SELECT * FROM subscriptions").all()).toEqual([])
-  expect(t.wakes).toEqual([])
   t.restart()
   await t.request("ack", "1", { shown: "already shown" }, other)
-  t.sessions.root = async id => id !== B
-  t.sessions.status = status
-  const send = t.sessions.send
-  const injected: string[] = []
-  const sending = Promise.withResolvers<void>()
-  const fail = Promise.withResolvers<void>()
-  t.sessions.send = async (...args) => {
-    await send(...args)
-    injected.push(await t.request("context", "", {}, args[0]))
-    sending.resolve()
-    await fail.promise
-    throw new OpenCodeUnavailable("lost receipt")
+  expect(await t.request("receive", "", {}, other)).toEqual({ updates: [] })
+  for (const session of [A, B]) {
+    expect(await t.request("receive", "", {}, session)).toEqual({
+      updates: [{ objective: 1, kind: "integrated", summary: "private summary" }],
+    })
+    expect(await t.request("receive", "", {}, session)).toEqual({ updates: [] })
   }
-  const first = t.tick()
-  await sending.promise
-  await t.tick()
-  fail.resolve()
-  await first
-  expect(t.wakes.map(w => w.session)).toEqual([A])
-  expect(t.wakes[0]).toMatchObject({ resume: true, delivery: "queue" })
-  expect(injected[0]).toContain('objective="1" type="integrated"')
-  expect(injected[0]).not.toContain("private summary")
-  expect(await t.request("context", "", {}, other)).toBe("")
-  t.restart()
-  t.sessions.root = async () => true
-  t.sessions.send = send
-  await t.tick()
-  expect(t.wakes.filter(w => w.session === A)).toEqual([t.wakes[0], t.wakes[0]])
-  expect(t.wakes.filter(w => w.session === B)).toHaveLength(1)
-  expect(new Set(t.wakes.map(w => w.message)).size).toBe(2)
-  // No plugin receipt (e.g. lookup timed out): retain context without waking again.
-  t.restart()
-  await t.tick()
-  expect(t.wakes).toHaveLength(3)
-  expect(await t.request("context", "", {}, B)).toContain('type="integrated"')
-})
-
-test("a retry can inject later events without waking twice or consuming a later batch", async () => {
-  const t = await fixture()
-  await t.request("create", "", { ...t.create, request: "second" })
-  await t.tick()
-  await t.report({ question: "first" })
-  const send = t.sessions.send
-  t.sessions.send = async (...args) => {
-    await send(...args)
-    throw new OpenCodeUnavailable("offline")
-  }
-  await t.tick()
-  expect(t.wakes).toHaveLength(1)
-  const second = t.api.engine.store.get(2)!
-  await t.request("report", "2", { round: second.round, question: "second" }, second.worker)
-  t.restart()
-  t.sessions.send = send
-  await t.tick()
-  expect(t.wakes).toEqual([t.wakes[0], t.wakes[0]])
-  const text = await t.request("context")
-  expect(text).toContain('objective="1" type="blocked"')
-  expect(text).toContain('objective="2" type="blocked"')
-  const received = [...text.matchAll(/event id="(\d+)"/g)].at(-1)![1]
-  await t.request("context", "", { received })
-  t.restart()
-  await t.tick()
-  expect(t.wakes).toHaveLength(2)
-  expect(await t.request("context")).not.toContain("<event ")
-  expect(await t.request("context")).toContain("Blocked 1")
-})
-
-test("one idle turn sees distinct blocking episodes, without backfilling late followers", async () => {
-  const t = await fixture()
-  await t.tick()
-  await t.report({ question: "private question" })
-  await t.request("show", "1", { follow: "true" }, B)
-  const { ref } = t.current().intervention!
-  await t.request("resolve", "1", { ref, decision: "retry", basis: "operational", retry: "true" })
-  const status = t.sessions.status
-  t.sessions.status = async id => ({ ...await status(id), pending: id === A })
-  await t.tick()
-  expect(t.wakes).toEqual([])
-  await t.report({ question: "private question" })
-  t.restart()
-  t.sessions.status = status
-  await Promise.all([t.tick(), t.tick()])
-  expect(t.wakes.map(w => w.session).sort()).toEqual([A, B])
-  const text = await t.request("context")
-  expect(text).not.toContain("private question")
-  const events = (value: string) => value.match(/<event .*type="blocked"\/>/g) ?? []
-  expect(new Set(events(text)).size).toBe(2)
-  expect(events(await t.request("context", "", {}, B))).toHaveLength(1)
-  await t.request("show", "1", { follow: "true" }, B)
-  await t.tick()
-  expect(t.wakes).toHaveLength(2)
 })
 
 test("a moved primary requires the original pair to reassess without losing local commits", async () => {
@@ -741,24 +619,23 @@ test("a moved primary requires the original pair to reassess without losing loca
   expect(t.current().worker).toBe(o.worker)
   expect(t.current().base).toBe(git(t.primary, "rev-parse", "HEAD"))
   expect(git(path, "rev-parse", "HEAD")).toBe(commit)
-  await t.request("withdraw", "1", { revision: "1", authorized: "cancel" })
+  await t.request("withdraw", "1", { revision: "1" })
   await t.tick()
   expect(t.current()).toBeUndefined()
   expect(existsSync(path)).toBe(true)
   expect(events()).toEqual([])
-  expect(t.wakes).toEqual([])
 })
 
 test("withdrawing a prerequisite cannot silently start a dependent assignment", async () => {
   const t = await fixture()
-  await t.request("create", "", { ...t.create, after: "1", request: "dependent" })
-  await t.request("withdraw", "1", { revision: "1", authorized: "cancel" })
+  await t.request("delegate", "shop", { ...t.create, after: "1" })
+  await t.request("withdraw", "1", { revision: "1" })
   await t.tick()
   expect(t.peers.size).toBe(0)
   expect(t.api.engine.store.get(2)?.intervention?.question).toContain("withdrawn")
 })
 
-test("followers see current details; readers can answer without joining the wake list", async () => {
+test("followers see current details; readers can answer without following", async () => {
   const t = await fixture()
   const follow = { follow: "true", request: "refresh" }
   expect(await t.request("show", "1", follow, B)).toMatchObject({ following: true, state: "queued" })
@@ -771,7 +648,6 @@ test("followers see current details; readers can answer without joining the wake
   }
   await expect(t.request("show", "1", follow, worker)).rejects.toThrow("workspace root")
   await expect(t.request("show", "99", follow, C)).rejects.toThrow("closed")
-  await expect(t.request("create", "", { ...t.create, authorized: "" }, C)).rejects.toThrow("authorized")
   await t.report({ question: "First" })
   t.restart()
   const ref = t.current().intervention!.ref
@@ -779,24 +655,23 @@ test("followers see current details; readers can answer without joining the wake
     following: true, state: "blocked", intervention: { ref, question: "First" },
   })
   await t.tick()
-  expect(t.wakes.map(w => w.session).sort()).toEqual([A, B])
-  expect(await t.request("context", "", {}, C)).toBe("")
-  expect(await t.request("context", "", {}, B)).toContain(ref)
-  const answer = { ref, decision: "Proceed", basis: "Verified", retry: "true" }
-  await expect(t.request("resolve", "1", { ...answer, basis: "" }, C)).rejects.toThrow("basis")
+  expect(await t.request("receive", "", {}, C)).toEqual({ updates: [] })
+  expect((await t.request("receive", "", {}, B)).updates[0].ref).toBe(ref)
+  const answer = { answer: "Proceed because verified" }
+  await expect(t.request("respond", ref, { answer: " " }, C)).rejects.toThrow("decision")
   const eligible = t.sessions.root
   t.sessions.root = async id => id === C
-  await expect(t.request("resolve", "1", answer, B)).rejects.toThrow("workspace root")
-  await t.request("resolve", "1", answer, C)
+  await expect(t.request("respond", ref, answer, B)).rejects.toThrow("workspace root")
+  await t.request("respond", ref, answer, C)
   t.sessions.root = eligible
   await t.tick()
   await t.report({ question: "Second" })
   const replacement = t.current()
   expect(replacement.intervention!.ref).not.toBe(ref)
-  expect(await t.request("context", "", {}, B)).toContain(replacement.intervention!.ref)
-  await expect(t.request("resolve", "1", answer, B)).rejects.toThrow("Stale")
+  expect((await t.request("receive", "", {}, B)).updates[0].ref).toBe(replacement.intervention!.ref)
+  await expect(t.request("respond", ref, answer, B)).rejects.toThrow("Stale")
   expect(t.current()).toEqual(replacement)
-  expect(await t.request("context", "", {}, C)).toBe("")
+  expect(await t.request("receive", "", {}, C)).toEqual({ updates: [] })
 })
 
 test("closure during root verification refuses follow; fresh roots can manage closed work", async () => {
@@ -809,14 +684,13 @@ test("closure during root verification refuses follow; fresh roots can manage cl
   await t.tick()
   verified.resolve(true)
   await expect(follow).rejects.toThrow("closed")
-  expect(await t.request("context", "", {}, B)).toBe("")
-  expect(t.wakes.map(w => w.session)).toEqual([A])
+  expect(await t.request("receive", "", {}, B)).toEqual({ updates: [] })
   const hold = await t.request("hold", "", { reason: "release failed" }, B)
   await t.request("clear-hold", hold.reference, { evidence: "verified" }, B)
   await t.request("ack", "1", { shown: "last reply" }, B)
   t.api.engine.store.db.run("INSERT INTO cleanup VALUES ('old','/shop/main','base','locked')")
   expect((await t.request("retry-cleanup", "old", {}, B)).name).toBe("old")
-  expect(await t.request("context", "", {}, B)).toBe("")
+  expect(await t.request("receive", "", {}, B)).toEqual({ updates: [] })
 })
 
 test("an answer committed during evaluation fences the competing amendment", async () => {
@@ -824,19 +698,17 @@ test("an answer committed during evaluation fences the competing amendment", asy
   await t.tick()
   await t.report({ question: "clarify" })
   const ref = t.current().intervention!.ref
-  const answer = { request: "answer", ref, decision: "retry", basis: "restored service", retry: "true" }
+  const answer = { answer: "retry (restored service)" }
   t.jev.ask = async () => {
-    await t.request("resolve", "1", answer, C)
+    await t.request("respond", ref, answer, C)
     return passing()
   }
-  await expect(t.request("resolve", "1", {
-    ref, decision: "replace", basis: "owner", authorized: "approved", contract: "replacement",
-  }, B)).rejects.toThrow("Stale")
+  await expect(t.request("revise", "1", {
+    ref, revision: "1", contract: "replacement",
+  }, B)).rejects.toThrow("Changed")
   expect(t.current()).toMatchObject({ contract, revision: 1, lastDecision: "retry (restored service)" })
   expect(t.current().intervention).toBeUndefined()
-  expect((await t.request("resolve", "1", answer, C)).replay).toBe(true)
-  await expect(t.request("resolve", "1", { ...answer, decision: "other" }, C)).rejects.toThrow("reused")
-  await expect(t.request("create", "", { ...t.create, title: "other" })).rejects.toThrow("reused")
+  await expect(t.request("respond", ref, answer, C)).rejects.toThrow("Stale")
 })
 
 test("a legacy check is neither assigned nor run when integrating an approved commit", async () => {
@@ -920,7 +792,7 @@ test("owner withdrawal fences a verification result that arrives after cancellat
   const verify = project.verify
   project.verify = async (...args) => {
     await verify(...args)
-    await t.request("withdraw", "1", { revision: "1", authorized: "cancel this" })
+    await t.request("withdraw", "1", { revision: "1" })
   }
   await t.tick()
   expect(t.current().phase).toBe("withdrawing")
@@ -962,15 +834,109 @@ test("operational resolution preserves the partially delivered assignment and ac
   }
   const round = t.current().round
   const { ref } = t.current().intervention!
-  await t.request("resolve", "1", {
-    ref,
-    decision: "Retry original prompt",
-    basis: "API restored",
-    retry: "true",
-  })
+  await t.request("respond", ref, { answer: "Retry original prompt, API restored" })
   t.sessions.send = send
   await t.tick()
   expect(t.current().phase).toBe("working")
   expect(t.current().round).toBe(round)
   expect(t.messages.size).toBe(2)
+})
+
+test("a waiting session sees later delegations and batches only current questions", async () => {
+  const t = await fixture()
+  await t.tick()
+  const waiting = t.request("receive")
+  await t.request("delegate", "shop", t.create)
+  await t.tick()
+  const store = t.api.engine.store
+  const second = store.get(2)!
+  await t.request("report", "2", {
+    round: second.round, question: "Second?", recommendation: "Use B",
+  }, second.worker)
+  const ref = store.get(2)!.intervention!.ref
+  expect((await waiting).updates).toEqual([
+    { objective: 2, kind: "blocked", title: second.title, ref, question: "Second?", recommendation: "Use B" },
+  ])
+  await t.request("show", "2", { follow: "true" }, B)
+  await t.report({ question: "First?" })
+  const stale = t.current().intervention!.ref
+  await t.request("show", "1", { follow: "true" }, B)
+  const answer = { answer: "Yes, consistent with the contract" }
+  const race = await Promise.allSettled([A, B].map(session => t.request("respond", stale, answer, session)))
+  expect(race.filter(r => r.status === "fulfilled")).toHaveLength(1)
+  await t.tick()
+  expect([...t.messages.values()].filter(text => text.includes(answer.answer))).toHaveLength(2)
+  await t.report({ question: "Replacement?", recommendation: "Yes" })
+  const fresh = t.current().intervention!.ref
+  expect((await t.request("receive", "", {}, B)).updates.map(u => u.ref).sort()).toEqual([ref, fresh].sort())
+  expect((await t.request("receive")).updates.map(u => u.ref)).toEqual([fresh])
+  expect(await t.request("receive", "", {}, C)).toEqual({ updates: [] })
+  await expect(t.request("respond", stale, answer)).rejects.toThrow("Stale")
+})
+
+test("a stale question does not end a wait; withdrawal of the last objective does", async () => {
+  const t = await fixture()
+  await t.tick()
+  await t.report({ question: "Old?" })
+  const ref = t.current().intervention!.ref
+  await t.request("withdraw", "1", { revision: "1", ref })
+  const wait = t.request("receive")
+  await t.tick()
+  expect(await wait).toEqual({ updates: [] })
+  await expect(t.request("respond", ref, { answer: "Yes" })).rejects.toThrow("Stale")
+})
+
+test("drain and disconnect release pending receives without consuming a concurrent report", async () => {
+  const t = await fixture()
+  await t.tick()
+  const inbox = t.api.inbox
+  const controller = new AbortController()
+  const disconnected = inbox.receive(A, async () => {}, controller.signal)
+  controller.abort()
+  await expect(disconnected).rejects.toThrow("interrupted")
+  const waiting = t.request("receive")
+  await Promise.resolve()
+  const report = t.report({ question: "Ready?" })
+  inbox.stop()
+  await expect(waiting).rejects.toThrow("interrupted")
+  await report
+  t.restart()
+  expect((await t.request("receive")).updates[0].question).toBe("Ready?")
+})
+
+test("upgrade preserves live blocks, worker receipts and legacy unread completions once", async () => {
+  const t = await fixture()
+  await t.tick()
+  const args = { question: "Which?", recommendation: "A", request: "old-report" }
+  await t.report(args)
+  const { db } = t.api.engine.store
+  const ref = t.current().intervention!.ref
+  // Recreate the exact previous schema, including an already injected notice.
+  db.exec(`DROP TABLE inbox;
+    INSERT INTO events(session,objective,kind,message,injected) VALUES
+      ('ses_anna',1,'blocked','msg_old',1), ('ses_anna',9,'integrated',NULL,0);
+    INSERT INTO accounts VALUES (9,'previous summary')`)
+  t.restart()
+  expect((await t.report(args)).replay).toBe(true)
+  expect((await t.request("receive")).updates).toEqual(expect.arrayContaining([
+    expect.objectContaining({ ref, question: "Which?", recommendation: "A" }),
+    { objective: 9, kind: "integrated", summary: "previous summary" },
+  ]))
+  t.restart()
+  expect(t.api.engine.store.db.query("SELECT * FROM inbox").all()).toEqual([])
+  await t.request("respond", ref, { answer: "A matches the contract" })
+  await t.tick()
+  expect(t.current().phase).toBe("working")
+})
+
+test("overlapping receive during root verification cannot steal a ready question", async () => {
+  const t = await fixture()
+  await t.tick()
+  await t.report({ question: "Ready?" })
+  const check = Promise.withResolvers<boolean>()
+  t.sessions.root = () => check.promise
+  const first = t.request("receive")
+  await expect(t.request("receive")).rejects.toThrow("already pending")
+  check.resolve(true)
+  expect((await first).updates[0].question).toBe("Ready?")
 })

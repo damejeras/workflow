@@ -2,12 +2,17 @@ import { dispatch, token } from "./objective"
 import type { Store } from "../storage/store"
 import { find, requireText, type Command, type Config } from "../request"
 
-export function create(store: Store, c: Command, config: Config) {
+export function create(store: Store, c: Command, config: Config, repository: string) {
   const { args, session } = c
-  requireText(args.authorized, "--authorized (owner instruction)")
-  const contract = requireText(args.contract, "--file")
-  const title = requireText(args.title, "--title")
-  if (/[\r\n]/.test(title)) throw new Error("Title must fit on one line")
+  const contract = requireText(args.contract, "Markdown contract")
+  let heading: string | undefined
+  Bun.markdown.render(contract, {
+    heading(text) {
+      heading ??= text.trim().replace(/[\r\n]+/g, " ")
+      return ""
+    },
+  })
+  const title = requireText(heading, "first Markdown heading")
   const slug =
     title
       .toLowerCase()
@@ -19,7 +24,7 @@ export function create(store: Store, c: Command, config: Config) {
   const o = store.create({
     title,
     name: "",
-    repository: args.repository,
+    repository,
     contract,
     origin: session,
     dependsOn,
@@ -45,7 +50,6 @@ export function create(store: Store, c: Command, config: Config) {
 export function revise(store: Store, c: Command) {
   const o = find(store, c.target)
   const { args } = c
-  requireText(args.authorized, "--authorized (owner instruction)")
   if (o.revision !== Number(args.revision) || (o.intervention?.ref ?? "") !== (args.ref ?? ""))
     throw new Error("Changed contract or intervention. Inspect current state before proceeding.")
   if (o.phase === "landing" || o.phase === "withdrawing")

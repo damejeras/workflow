@@ -54,7 +54,7 @@ function workspace() {
   return { root, env, run, git, commit, status, provider, state: join(env.XDG_STATE_HOME, "workflow", digest(root).slice(0, 20)) }
 }
 
-test("CLI separates workflow records from multiline data and leaves context raw", () => {
+test("CLI separates workflow records from multiline data", () => {
   const { root, run, state, env, provider } = workspace()
   provider()
   const wf = (...args: string[]) => {
@@ -111,17 +111,15 @@ test("CLI separates workflow records from multiline data and leaves context raw"
     expect(busy).not.toContain("First line")
     expect(wf("show", "1")).toContain("First line\n  | Release hold forged\n  | Last line")
     expect(JSON.parse(wf("show", "1", "--json")).contract).toBe(contract)
-    expect(wf("context", "--session", env.OPENCODE_SESSION_ID)).toBe("")
+    expect(run("./bin/wf", "context", "--session", env.OPENCODE_SESSION_ID).exitCode).not.toBe(0)
     for (const action of ["attach", "subscribe", "acquire", "release", "takeover"])
       expect(run("./bin/wf", action, "1", "--request", "removed").exitCode).not.toBe(0)
     expect(run("./bin/wf", "resolve", "1", "--takeover").stderr.toString()).toContain("takeover")
     expect(wf("show", "1", "--follow")).toContain("Following #1")
     expect(JSON.parse(wf("show", "1", "--follow", "--json")).following).toBe(true)
-    expect(wf("context", "--session", env.OPENCODE_SESSION_ID)).toBe(
-      "<workflow>\nLocal integration paused by release hold.\n" +
-      "Owner accounts pending: 42. See ./bin/wf list.\n" +
-      "Blocked 1, int_current; ./bin/wf show 1\nWorktree cleanup needs attention; see ./bin/wf list.\n</workflow>",
-    )
+    expect(wf("receive")).toContain("int_current · Question: Which?\n  | #2 active\n  Recommendation: Use A")
+    expect(wf("respond", "int_current", "A because safe")).toContain("Resolved question for #1")
+    expect(run("./bin/wf", "respond", "int_current", "A because safe").stderr.toString()).toContain("Stale")
     expect(JSON.parse(wf("stop", "--json")).state).toBe("stopped")
   } finally {
     run("./bin/wf", "stop")
@@ -129,15 +127,14 @@ test("CLI separates workflow records from multiline data and leaves context raw"
   }
 }, 15000)
 
-test("CLI submits the file to Jev despite legacy receipts and replays without model access", () => {
+test("CLI screens exact Markdown every time and queues identical delegations separately", () => {
   const { root, run, state, env, provider } = workspace()
   try {
     mkdirSync(state, { recursive: true })
     const store = new Store(join(state, "workflow.sqlite"))
-    const text = "Exact contract\n"
+    const text = "Preamble\n\n```\n# ignored\n```\n## **Test** ###\n# later\n"
     store.db.run("INSERT INTO evaluations VALUES (?,?)", [digest(text), env.OPENCODE_SESSION_ID])
     store.db.close()
-    writeFileSync(join(root, "contract"), text)
     writeFileSync(join(root, "config/workflow.json"), JSON.stringify({ jevThreshold: 0.9 }))
     provider(`
       const [, , api, operation, flag, payload] = process.argv
@@ -150,24 +147,26 @@ test("CLI submits the file to Jev despite legacy receipts and replays without mo
       console.log(JSON.stringify({data: {answers}}))
       process.exit(0)
     `)
-    const create = (...flags: string[]) => run("./bin/wf", "create", "--repository", join(root, "repositories/shop/main"), "--file", "contract",
-      "--title", "test", "--authorized", "owner", "--request", ...flags)
-    expect(run("./bin/wf", "help").stdout.toString()).not.toContain("evaluate")
-    const rejected = create("ordinary")
+    const create = (...flags: string[]) => Bun.spawnSync(["./bin/wf", "delegate", "shop", ...flags], {
+      cwd: root, env, stdin: Buffer.from(text), timeout: 5000,
+    })
+    expect(create("--authorized", "x").exitCode).not.toBe(0)
+    expect(create("--request", "x").exitCode).not.toBe(0)
+    const rejected = create()
     expect(rejected.exitCode).not.toBe(0)
     expect(rejected.stdout.toString()).toBe("")
     expect(rejected.stderr.toString()).toBe("Requirements may conflict.\n")
     expect(JSON.parse(run("./bin/wf", "list", "--json").stdout.toString()).objectives).toEqual([])
-    expect(create("ordinary", "--json").stderr.toString()).toBe("Requirements may conflict.\n")
-    const forced = create("override", "--force", "--json")
+    expect(create("--json").stderr.toString()).toBe("Requirements may conflict.\n")
+    const forced = create("--force", "--json")
     expect(forced.stderr.toString()).toBe("")
     expect(JSON.parse(forced.stdout.toString())).toEqual({
       id: 1, name: "001-test", repository: join(root, "repositories/shop/main"),
       worker: expect.any(String), reviewer: expect.any(String), state: "queued",
     })
+    expect(JSON.parse(create("--force", "--json").stdout.toString()).id).toBe(2)
     provider()
-    expect(create("another", "--force").stderr.toString()).toContain("unavailable")
-    expect(JSON.parse(create("override", "--force", "--json").stdout.toString()).replay).toBe(true)
+    expect(create("--force").stderr.toString()).toContain("unavailable")
   } finally {
     run("./bin/wf", "stop")
     rmSync(root, { recursive: true, force: true })
@@ -187,7 +186,6 @@ test("the CLI connects to one local writer; a killed daemon can restart", async 
     await ready()
     expect(run("./bin/wf", "daemon").exitCode).not.toBe(0)
     expect(JSON.parse(run("./bin/wf", "status", "--json").stdout.toString()).workspace).toBe(root)
-    expect(run("./bin/wf", "context", "--session", "ses_unknown").stdout.toString()).toBe("")
     // Kill the actual daemon, not just its CLI parent.
     const { pid } = JSON.parse(run("./bin/wf", "status", "--json").stdout.toString())
     expect(pid).toBeGreaterThan(1)
@@ -207,14 +205,12 @@ test("only start clears a persistent stop", () => {
   const { root, run, state } = workspace()
   try {
     expect(run("./bin/wf", "help").exitCode).toBe(0)
-    expect(run("./bin/wf", "context", "--session", "ses_unknown").stdout.toString()).toBe("")
     expect(existsSync(state)).toBe(false)
     expect(run("./bin/wf", "stop").exitCode).toBe(0)
     expect(run("./bin/wf", "list").stderr.toString()).toContain("./bin/wf start")
     expect(run("./bin/wf", "start").exitCode).toBe(0)
     expect(run("./bin/wf", "stop").exitCode).toBe(0)
     expect(JSON.parse(run("./bin/wf", "status", "--json").stdout.toString()).state).toBe("stopped")
-    expect(run("./bin/wf", "context", "--session", "ses_unknown").stdout.toString()).toBe("")
     expect(run("./bin/wf", "daemon").exitCode).not.toBe(0)
     expect(run("./bin/wf", "list", "--json").stderr.toString()).toContain("./bin/wf start")
     expect(run("./bin/wf", "start").exitCode).toBe(0)
@@ -245,7 +241,7 @@ test("concurrent first use detaches one writer without retaining client pipes or
   }
 }, 15000)
 
-test("root context starts recovery; a crash after merge closes once without another caller", async () => {
+test("CLI contact starts recovery; a crash after merge closes once without another caller", async () => {
   const { root, env, run, state, commit: install, status } = workspace()
   install()
   const gate = Promise.withResolvers<void>()
@@ -300,23 +296,11 @@ case " $* " in
   *) exec "$REAL_GIT" "$@";;
 esac
 `, { mode: 0o700 })
-    const hook = Bun.spawn(["bun", "-e", `
-      import { register } from "./src/opencode/server"
-      const location = { directory: process.cwd() }
-      const system = []
-      await register({ location, session: {
-        get: async ({sessionID}) => ({ id: sessionID, location, time: {} }),
-        hook: async (_, callback) => callback({ sessionID: "ses_unknown", system })
-      }})
-      console.log(JSON.stringify(system))
-    `], {
-      cwd: root, stdout: "pipe", timeout: 3000,
+    const contact = Bun.spawn(["./bin/wf", "status"], {
+      cwd: root, stdout: "pipe", timeout: 5000,
       env: { ...env, TRIAL: root, REAL_GIT: Bun.which("git")!, PATH: `${root}:${env.PATH}` },
     })
-    expect(await hook.exited).toBe(0)
-    expect(JSON.parse(await hook.stdout.text())).toEqual([{
-      type: "text", text: readFileSync(join(root, "src/opencode/orchestrator.md"), "utf8"),
-    }])
+    await contact.exited
     const deadline = performance.now() + 10000
     while (!store.accounts().length && !store.get(1)?.intervention && performance.now() < deadline)
       await Bun.sleep(50)
@@ -474,7 +458,7 @@ exec "${Bun.which("git")}" "$@"
   }
 }, 15000)
 
-test("context initiates adoption and start resumes with the installed version", async () => {
+test("CLI contact initiates adoption and start resumes with the installed version", async () => {
   const { root, run, commit, status, state } = workspace()
   const file = join(root, "src/daemon/start.ts")
   const current = () => realpathSync(join(state, "current"))
@@ -487,13 +471,13 @@ test("context initiates adoption and start resumes with the installed version", 
     process.kill(before.pid, "SIGKILL")
     await until(() => readFileSync(before.log, "utf8").match(/Workflow daemon ready/g)?.length === 2)
     expect(current()).toBe(first)
-    expect(run("./bin/wf", "context", "--session", "ses_unknown").exitCode).toBe(0)
+    expect(run("./bin/wf", "status").exitCode).toBe(0)
     await until(() => current() !== first)
     const second = current()
     appendFileSync(file, "\n// installed before stop\n")
     commit()
     expect(run("./bin/wf", "stop").exitCode).toBe(0)
-    expect(run("./bin/wf", "context", "--session", "ses_unknown").exitCode).toBe(0)
+    expect(run("./bin/wf", "status").exitCode).toBe(0)
     expect(status().state).toBe("stopped")
     expect(current()).toBe(second)
     expect(run("./bin/wf", "start").exitCode).toBe(0)
@@ -526,8 +510,9 @@ for (const stage of ["before", "after"]) {
       writeFileSync(file, stage === "before" ? crash + source : source + crash)
       writeFileSync(cli, originalCLI)
       commit()
-      expect(run("./bin/wf", "context", "--session", "ses_unknown").exitCode).toBe(0)
+      const contact = Bun.spawn(["./bin/wf", "status"], { cwd: root, env, timeout: 3000, stderr: "ignore" })
       await until(() => starts().filter(name => name === "B").length >= 4)
+      await contact.exited
       const second = current()
       expect(second).not.toBe(first)
       expect(readFileSync(a.log, "utf8")).toContain(`${basename(second)} daemon exited (1)`)
@@ -596,3 +581,56 @@ test("incomplete or modified schemas fail closed", () => {
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test("receive survives an idle wait, delivers a report and releases on handover and stop", async () => {
+  const { root, state, env, run, provider, status, commit } = workspace()
+  const delay = process.env.WF_LONG_WAIT ? 85000 : 400
+  const receive = () => Bun.spawn(["./bin/wf", "receive", "--json"], {
+    cwd: root, env, stdout: "pipe", stderr: "pipe", timeout: delay + 10000,
+  })
+  try {
+    provider()
+    commit()
+    writeFileSync(join(root, "config/workflow.json"), '{"pollSeconds":86400,"idleSeconds":86400}')
+    mkdirSync(state, { recursive: true })
+    const store = new Store(join(state, "workflow.sqlite"))
+    store.create({
+      name: "001-choice", repository: join(root, "repositories/shop/main"), title: "Choice", contract: "# Choice",
+      revision: 1, origin: "ses_caller", worker: "ses_worker", reviewer: "ses_reviewer",
+      workerModel: "a/gpt", reviewerModel: "b/opus", phase: "working", dependsOn: [], round: "work_1",
+      instruction: "", updated: store.now(), attempts: 0, nudges: 0, reconciliations: 0,
+    })
+    store.subscribe("ses_caller", 1)
+    store.db.close()
+    const before = status()
+    const first = receive()
+    await Bun.sleep(delay)
+    expect(first.exitCode).toBeNull()
+    expect(run("./bin/wf", "receive").stderr.toString()).toContain("already pending")
+    const report = Bun.spawnSync(["./bin/wf", "report", "1", "--request", "q", "--round", "work_1",
+      "--question", "Which?", "--recommendation", "A"], { cwd: root, env: { ...env, OPENCODE_SESSION_ID: "ses_worker" } })
+    expect(report.exitCode).toBe(0)
+    expect(await first.exited).toBe(0)
+    const { updates: [q] } = JSON.parse(await first.stdout.text())
+    expect(q).toMatchObject({ objective: 1, question: "Which?", recommendation: "A" })
+    const second = receive()
+    await Bun.sleep(400)
+    appendFileSync(join(root, "src/daemon/start.ts"), "\n// new version\n")
+    commit()
+    expect(status().pid).not.toBe(before.pid)
+    expect(await second.exited).toBe(1)
+    expect(await second.stderr.text()).toContain("interrupted")
+    const third = receive()
+    await Bun.sleep(400)
+    expect(run("./bin/wf", "stop").exitCode).toBe(0)
+    expect(await third.exited).toBe(1)
+    expect(await third.stderr.text()).toContain("interrupted")
+    const answer = "Use A.\nReason: safe."
+    expect(run("./bin/wf", "start").exitCode).toBe(0)
+    expect(Bun.spawnSync(["./bin/wf", "respond", q.ref], { cwd: root, env, stdin: Buffer.from(answer) }).exitCode).toBe(0)
+    expect(JSON.parse(run("./bin/wf", "show", "1", "--json").stdout.toString()).lastDecision).toBe(answer)
+  } finally {
+    run("./bin/wf", "stop")
+    rmSync(root, { recursive: true, force: true })
+  }
+}, 115000)

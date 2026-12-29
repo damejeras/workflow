@@ -2,8 +2,16 @@
 
 ## Upgrade
 
-This layout requires a fresh workspace and private state. There is no in-place
-upgrade from `worktrees/main`.
+**Existing `repositories/<folder>/main` layout:** keep your checkout and state.
+Use `./bin/wf status` after installing the update to activate the new CLI.
+Open assignments, sessions, blocked questions, receipts and pending accounts survive.
+The inbox is added transactionally on first startup. Each follower gets the current
+question, even if the old plugin showed a notice. Uninjected completions use the
+pending account where available; the previous format retained no summary after
+account acknowledgment. Legacy event rows remain intact. Older runtimes cannot
+open the extended schema; back up while stopped before upgrading.
+
+**Older `worktrees/main` layout only:** use a fresh workspace and private state.
 
 1. Let all old work finish. Check `./bin/wf list`, resolve cleanup failures,
    account for retained worktrees and pending reports, and settle any release
@@ -75,8 +83,7 @@ first use. Listing can wake a coordinator with outstanding work.
 
 Daemon commands (including start, status and worker reports) check the workspace's
 Git HEAD before sending the request. A clean, valid update normally takes over
-and serves that same command. OpenCode context calls in initialized workspaces
-also trigger discovery without waiting for adoption. Help and stop skip discovery.
+and serves that same command. Help and stop skip discovery.
 Idle coordination and crash recovery alone never look for updates.
 Install trusted changes locally as usual. The daemon never fetches or pulls them.
 Text status omits the available digest when it matches the running version.
@@ -90,7 +97,7 @@ needs one manual stop and start to enable it.
 Staged, unstaged or untracked runtime changes defer adoption (`pending: dirty`).
 When clean, the service checks the candidate launcher, daemon, CLI, configuration
 and storage against a private SQLite copy. During `draining`, status stays available;
-if a long drain prevents delivery, retry with identical input and the original request ID. Accepted requests,
+pending receives are interrupted before other jobs drain. For commands with request IDs, retry with identical input and the original ID. Accepted requests,
 merges and hooks finish before the launcher rechecks the checkout and replaces itself.
 The new daemon resumes from the same records and sessions. Stop takes precedence.
 At takeover the launcher switches the state directory's `current` link before launching
@@ -118,7 +125,8 @@ After takeover there is no automatic rollback. If the daemon cannot stay up:
 If the installed shell script itself is broken, run `bun STATE/current/src/cli.ts status`
 with STATE replaced by the workspace state directory, and restore the script.
 Startup requires an empty database or the exact [workflow](../src/storage/schema.sql)
-and [event](../src/storage/events.sql) schema at SQLite user version 0.
+and [event](../src/storage/events.sql) schema at SQLite user version 0, with or without
+the [session inbox](../src/storage/inbox.sql).
 On a storage refusal keep the database and WAL together, stop coordination, back up
 the state directory and restore compatible code. Never reset a version marker to force startup.
 
@@ -126,57 +134,34 @@ the state directory and restore compatible code. Never reset a version marker to
 
 Setup creates an ignored root `opencode.json` with `"plugins": ["./src/opencode"]`
 if missing. Setup leaves an existing file untouched and rejects the old plugin
-path. Add the plugin to enable orchestration guidance and live status, or omit
+path. Add the plugin to enable static orchestration guidance, or omit
 it to use the CLI alone. With the plugin, independent root sessions receive
 [orchestration guidance](../src/opencode/orchestrator.md) on their first
 prompt, even offline. Project sessions use their own instructions.
-Roots that create or follow work receive live workspace notices, including blocked
-references, pending accounts, holds and cleanup failures. In an initialized workspace
-the hook may start the daemon without waiting for readiness, so status may
-be absent on the first call. Opening an editor window alone has no effect.
+The plugin runs no workflow commands and inserts no dynamic status.
 
-### Subscription wakes
+### Session inbox
 
-Creation automatically follows the objective. Other workspace roots
-can use `./bin/wf show 11 --follow`. No monitor or extra
-setting is needed. The daemon records recipients when a new question blocks
-work, a change integrates locally, or verification confirms satisfaction
-without changes. Answers, ordinary progress, retries
-and withdrawal don't send notifications. New subscribers get future events.
-The event survives closure, account acknowledgment and daemon restart.
+Use `./bin/wf receive` in a background OpenCode shell call without a timeout.
+One pending call per session is allowed. It waits while any followed objective
+is open, including after a question has been read. New delegations during the
+wait count too. Withdrawal closes work without sending a completion; when
+nothing remains the result is empty. A new question replaces any obsolete one.
+Completion summaries survive closure, account acknowledgment and restart.
 
-On a poll, the daemon rechecks the root and waits for no running turn, inbox
-items, forms or permissions. It arms event IDs, objective numbers and types
-before sending an empty, resuming OpenCode prompt. Queue delivery protects
-a turn that starts during the check. The terminal shows the assistant reply;
-OpenCode retains an empty user item internally. The plugin gets the batch
-through `wf context`. Verify current facts with `./bin/wf list` and `show`:
-a question may already be resolved. These are status updates only. They
-grant no authority and never acknowledge owner accounts.
+Each call ends after one batch. OpenCode can resume an idle session when the
+tool finishes. No automation, daemon prompt or plugin is needed. There is no
+delivery acknowledgment or redelivery after the daemon returns a result.
+Use `./bin/wf list` and `show ID` to check facts after a lost reply. Updates grant
+no authority and never acknowledge owner accounts.
 
-A failed send retries on a later poll with the same message ID, including
-after restart. This relies on OpenCode retaining its deduplication records.
-Admission ends automatic prompting even if the lookup or model fails. Until
-the hook confirms injection, armed events can appear on a subsequent turn;
-a lost confirmation can repeat context. An unavailable or ineligible session
-can stay pending indefinitely. Check `./bin/wf status`, the daemon log and
-`./bin/wf list` if a reply is missing. Keep the root plugin enabled and
-current: omitting it leaves empty wakes without workflow guidance. A wake
-cannot guarantee a visible reply. Event records contain no report or
-question text; they take additional space as subscriptions receive events.
-
-Optional manual check: run `./src/tests/context` from the root with OpenCode
-2.6.7, `tmux`, `jq`, `ip`, an available `/mnt` mount point and user namespaces enabled.
-It uses a private home, workspace and network with a local provider that never
-calls tools. It prints each fresh session's raw context index and the first model
-request's `[orchestration, local engineering]` flags. The live raw index shows
-discovered instruction files but omits context-hook additions in this version;
-the provider request confirms those additions. Expect `[true,false]` at root
-and `[false,true]` with only the assignment's `AGENTS.md` in the worktree.
-The probe subscribes a disposable root, blocks a fixture objective, checks
-the second model request for the new event and compares terminal user
-blocks before and after the wake. It replays the ticket and checks for
-an idle session with no extra model request.
+Run `WF_LONG_WAIT=1 ./bin/test` to include an 85-second idle CLI wait. The
+default uses a shorter wait. For an optional isolated OpenCode 2.6.7 check,
+run `./src/tests/context` with `jq`, `ip`, an available `/mnt` mount point and user
+namespaces enabled. A private home, network and local provider exercise a
+background shell tool, verify the session goes idle and check the next model
+request for the completed result. The probe also checks root-only guidance
+and assignment-local instructions.
 
 ## After local integration
 

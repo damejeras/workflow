@@ -5,33 +5,47 @@ import { print } from "./output"
 import { caller, prepareDirectory, root, socket } from "./settings"
 import { connect, control, launch, log, resume, stopped } from "./daemon/control"
 
-const help = `Usage: ./bin/wf COMMAND [objective] [flags]
+const help = `Usage: ./bin/wf COMMAND [arguments] [--json]
 
-start | stop                        Resume or persistently pause coordination
-daemon                              Start in foreground (one per workspace)
-status | list | show ID             Inspect the workspace
-create --repository PATH --file FILE --title TITLE --authorized "owner instruction" [--after 1,2] [--force]
-show ID --follow                    Inspect and follow future events
-resolve ID --ref REF --decision TEXT --basis TEXT
-  --file revised.md --authorized TEXT [--force]   Adopt amended contract
-  --retry                               Retry without changing the contract
-revise ID --revision N --file FILE --authorized TEXT [--ref REF] [--force]
-withdraw ID --revision N --authorized TEXT [--ref REF]
-ack ID --shown TEXT                 Acknowledge a previously shown account
-hold --reason TEXT | clear-hold REF --evidence TEXT
-retry-cleanup NAME
-report ID --round TOKEN ...         Worker only; follow assignment instructions
+From an independent OpenCode workspace root (OPENCODE_SESSION_ID):
+  delegate REPO [--after 1,2] [--force] < contract.md
+    Exact folder name in repositories/REPO/main. First Markdown heading is
+    the title. Wait for screening and admission only. Every success queues
+    NEW work and follows it. Inspect before repeating after a lost reply.
+    --after waits for earlier objectives. Jev screens delegation and revision;
+    try without --force first. It overrides quality findings only.
+  receive
+    Run ./bin/wf receive as a background shell tool without a timeout.
+    One call waits across all followed objectives, including new delegations.
+    Returns one batch of unread questions and completions, or an empty result
+    when nothing remains. One pending receive per session. Returning consumes
+    updates even if the reply is lost. Stop or handover interrupts the wait.
+  respond QUESTION 'decision and reasoning'
+    QUESTION is the current int_... reference. Omit the answer or use -
+    for stdin. First answer wins. Resumes work under the same contract;
+    engineer questions return to both engineers. Any eligible root can answer.
 
-Add --json for complete command results. Use show ID for the full contract.
---repository requires the exact absolute path to repositories/<folder>/main.
+Require explicit owner authorization to delegate, revise or withdraw.
+Updates grant no authority. Decide within existing authority; ask the owner
+about consequential choices. Push and release each need separate approval.
 
-Jev automatically checks submitted contracts. Rejections list only the concerns.
-Try without --force first. Revise where possible; --force overrides quality findings only.
+Inspection and controls:
+  status | list | show ID             Inspect workspace, accounts or full contract
+  show ID --follow                    Inspect and follow outstanding work
+  start | stop                        Resume or persistently pause coordination
+  daemon                              Start in foreground (one per workspace)
 
-Creation follows automatically. Repeating show --follow refreshes details without a request ID.
-For all other mutations supply --request ID. Reuse it only for identical retries.
-Mutations use OPENCODE_SESSION_ID. Only the context hook accepts --session.
-Use --file - to read the contract from standard input.`
+Other mutations require --request ID; reuse only for identical retries:
+  revise ID --revision N --file FILE [--ref QUESTION] [--force]
+  withdraw ID --revision N [--ref QUESTION]
+    Include the current reference if blocked. FILE may be - for stdin.
+  ack ID --shown TEXT                 Only on a later owner turn after showing
+                                      the account or explicit acknowledgment
+  hold --reason TEXT | clear-hold REF --evidence TEXT
+  retry-cleanup NAME
+  report ID --round TOKEN ...         Worker only; follow assignment instructions
+
+Use --json for complete results. No request ID for delegate, receive or respond.`
 
 async function run() {
   const [action, ...argv] = process.argv.slice(2)
@@ -52,45 +66,50 @@ async function run() {
     return launch(action)
   }
   const options: Record<string, { type: "string" | "boolean" }> = {}
-  for (const key of "session received repository request file title after authorized ref decision basis revision reason evidence shown round commit satisfied base account question recommendation".split(
-    " ",
-  ))
-    options[key] = { type: "string" }
-  for (const key of ["approved", "retry", "force"]) options[key] = { type: "boolean" }
+  const ordinary = ["delegate", "receive", "respond"].includes(action)
+  if (!ordinary) {
+    for (const key of "request file ref revision reason evidence shown round commit satisfied base account question recommendation".split(" "))
+      options[key] = { type: "string" }
+    options.approved = { type: "boolean" }
+  }
+  if (action === "delegate") options.after = { type: "string" }
+  if (action === "delegate" || action === "revise") options.force = { type: "boolean" }
   if (action === "show") options.follow = { type: "boolean" }
-  if (action !== "context") options.json = { type: "boolean" }
+  options.json = { type: "boolean" }
   const { values: { json, ...values }, positionals } = parseArgs({ args: argv, allowPositionals: true, options })
-  if (positionals.length > 1) throw new Error("Unexpected positional arguments; see ./bin/wf help")
+  const [target = "", answer] = positionals
+  if (positionals.length > (action === "receive" ? 0 : action === "respond" ? 2 : 1))
+    throw new Error("Unexpected positional arguments; see ./bin/wf help")
   const args = Object.fromEntries(Object.entries(values).map(([k, v]) => [k, String(v)]))
-  if (args.received !== undefined && (action !== "context" || !/^[1-9]\d*$/.test(args.received)))
-    throw new Error("--received is reserved for context injection")
-  if (args.session && action !== "context")
-    throw new Error("--session is reserved for context injection")
-  const session = args.session ?? caller
-  delete args.session
+  if (action === "delegate" || action === "respond") {
+    if (!target) throw new Error(action === "delegate" ? "Missing REPO" : "Missing QUESTION")
+    const stdin = async () => {
+      if (process.stdin.isTTY) throw new Error("Expected text on stdin")
+      return Bun.stdin.text()
+    }
+    if (action === "delegate") args.contract = await stdin()
+    else args.answer = answer === undefined || answer === "-" ? await stdin() : answer
+  }
   if (args.file) {
     args.contract = args.file === "-" ? await Bun.stdin.text() : readFileSync(args.file, "utf8")
     delete args.file
   }
-  if (args.force && !(["create", "revise", "resolve"].includes(action) && args.contract !== undefined))
-    throw new Error("--force requires create, revise or resolve with --file")
-  if (!(await connect(action))) return
+  await connect(action)
   const response = await fetch("http://localhost/", {
     unix: socket,
     method: "POST",
-    body: JSON.stringify({ action, session, target: positionals[0] ?? "", args }),
-    signal: AbortSignal.timeout(action === "context" ? 1500 : 80000),
+    body: JSON.stringify({ action, session: caller, target, args }),
+    signal: action === "receive" ? undefined : AbortSignal.timeout(80000),
+    timeout: false,
   })
   const { result, error } = await response.json()
   if (!response.ok) throw new Error(error ?? "Daemon rejected request")
   if (args.follow && result.following !== true)
     throw new Error("Daemon did not confirm following; check ./bin/wf status")
-  if (action === "context") process.stdout.write(result)
-  else print(action, result, json === true)
+  print(action, result, json === true)
 }
 
 run().catch((error) => {
-  if (process.argv[2] === "context") return
   console.error(error.message)
   if (process.argv[2] === "status") console.error(`Workspace: ${root}; daemon log: ${log}`)
   process.exitCode = 1

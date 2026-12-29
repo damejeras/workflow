@@ -29,6 +29,7 @@ jq '.providers.openai.settings.baseURL = "http://127.0.0.1:8081/v1"' opencode.js
 
 cat > ../provider.js <<'PROVIDER'
 import { appendFileSync } from "node:fs"
+let first = true
 Bun.serve({ port: 8081, async fetch(req) {
   if (req.method !== "POST") return new Response(null, { status: 405 })
   const request = await req.json()
@@ -47,75 +48,54 @@ Bun.serve({ port: 8081, async fetch(req) {
     }},
     { type: "response.completed", response },
   ]
+  if (first && request.tools?.length) {
+    first = false
+    const args = JSON.stringify({command:"while [ ! -e gate ]; do sleep .1; done; echo PROBE_FINISHED",background:true})
+    const tool = {type:"function_call",id:"fc_123",call_id:"call_123",name:"shell",arguments:"",status:"in_progress"}
+    events.splice(1,3,
+      {type:"response.output_item.added",output_index:0,item:tool},
+      {type:"response.function_call_arguments.delta",item_id:tool.id,output_index:0,delta:args},
+      {type:"response.function_call_arguments.done",item_id:tool.id,output_index:0,arguments:args},
+      {type:"response.output_item.done",output_index:0,item:{...tool,arguments:args,status:"completed"}})
+  }
   return new Response(events.map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(""),
     { headers: { "Content-Type": "text/event-stream" } })
 }})
 PROVIDER
 bun ../provider.js &
 provider=$!
-trap 'tmux -S /mnt/t kill-server 2>/dev/null || :; ./bin/wf stop; kill $provider; opencode service stop' EXIT
+trap 'kill $provider; opencode service stop' EXIT
 opencode --version
 opencode api get /api/info </dev/null >/dev/null
 for dir in "$PWD" "$PWD/repositories/shop/one"; do
   : > /mnt/requests
-  (cd "$dir"; opencode run -m openai/gpt-5.4 --format json 'Reply OK without tools' </dev/null > /mnt/run)
-  id=$(jq -ers 'select(all(.type != "tool_use" and .type != "error")) | .[0].sessionID' /mnt/run)
+  if [[ $dir == "$PWD" ]]; then
+    # Hold the shell open until the first turn has finished and the service
+    # confirms that this session is no longer active.
+    timeout 20 opencode run --auto -m openai/gpt-5.4 --format json 'Run the background probe' </dev/null > /mnt/run &
+    run=$!
+    deadline=$((SECONDS + 15))
+    until grep -q '"background_wait"' /mnt/run; do
+      (( SECONDS < deadline )) || { cat /mnt/run; exit 1; }
+      sleep .1
+    done
+    id=$(jq -rs '.[0].sessionID' /mnt/run)
+    opencode api get /api/session/active </dev/null | jq -e --arg id "$id" '.data[$id] == null'
+    jq -es 'length == 2' /mnt/requests
+    touch gate
+    wait "$run"
+    jq -es 'length == 3 and (.[2].input[-1].content[0].text |
+      contains("<background-result") and contains("\nPROBE_FINISHED\n"))' /mnt/requests
+    echo "Background shell completion resumed idle session"
+  else
+    (cd "$dir"; opencode run -m openai/gpt-5.4 --format json 'Reply OK without tools' </dev/null > /mnt/run)
+    id=$(jq -ers 'select(all(.type != "tool_use" and .type != "error")) | .[0].sessionID' /mnt/run)
+  fi
   opencode api experimental.session.contextRaw --param sessionID="$id" --param includePrompt=true </dev/null > /mnt/raw
   jq -e '.data.source == "live"' /mnt/raw >/dev/null
   jq -r '.data | [.source, (.parts[] | select(.slot=="system") | .title)] | @tsv' /mnt/raw
   jq -ers '.[0] | tostring | [contains("# Orchestration"), contains("LOCAL_ENGINEERING")]' /mnt/requests
   if [[ $dir == "$PWD" ]]; then
-    export TERM=xterm-256color
-    tmux -S /mnt/t new-session -d -x 110 -y 34 "opencode -s $id"
-    capture() { tmux -S /mnt/t capture-pane -p; }
-    deadline=$((SECONDS + 20))
-    until capture | grep -q 'Reply OK'; do (( SECONDS < deadline )) || exit 1; done
-    capture > /mnt/before
-    echo '{"pollSeconds":1}' > config/workflow.json
-    ./bin/wf stop
-    export ROOT_ID=$id
-    bun -e '
-      import { Store } from "./src/storage/store"
-      import { directory } from "./src/settings"
-      import { attention } from "./src/objectives/objective"
-      const store = new Store(`${directory}/workflow.sqlite`)
-      const o = store.create({
-        repository: "/mnt/ws/repositories/shop/main", name: "001-probe", title: "Test", contract: "probe", revision: 1, origin: process.env.ROOT_ID,
-        worker: "ses_worker", reviewer: "ses_reviewer", phase: "working", dependsOn: [],
-        round: "work_1", instruction: "", updated: store.now(), attempts: 0, nudges: 0, reconciliations: 0,
-      })
-      store.subscribe(process.env.ROOT_ID, o.id)
-      attention(o, "UNTRUSTED_QUESTION")
-      store.save(o)
-    '
-    ./bin/wf start
-    until [[ $(capture | grep -c '^[[:space:]]*OK$') == 2 ]] &&
-          [[ $(capture | grep -c 'tok/s') == 2 ]]; do
-      (( SECONDS < deadline )) || { capture; tail -c 1000 /mnt/requests; exit 1; }
-    done
-    capture > /mnt/after
-    cat /mnt/after
-    diff <(grep '┃' /mnt/before | head -3) <(grep '┃' /mnt/after | head -3)
-    test "$(grep -c '┃' /mnt/after)" = "$(grep -c '┃' /mnt/before)"
-    jq -es 'length == 2 and
-      (.[0].input | tostring | contains("<event ") | not) and
-      (.[1].input | map(select(.role=="system" or .role=="developer") | .content) | flatten |
-        map(.text? // .) | join("") | contains("<event id=\"1\" objective=\"1\" type=\"blocked\"/>")) and
-      (.[1] | tostring | contains("UNTRUSTED_QUESTION") | not)' /mnt/requests
-    ./bin/wf stop
-    bun -e '
-      import { Store } from "./src/storage/store"
-      import { directory } from "./src/settings"
-      import { openCode } from "./src/opencode/client"
-      const db = new Store(`${directory}/workflow.sqlite`).db
-      const { session, message } = db.query("SELECT session,message FROM events WHERE accepted AND injected").get()
-      if (session !== process.env.ROOT_ID) throw Error("wrong recipient")
-      await openCode.send(session, message, "", true, "queue")
-      const status = await openCode.status(session)
-      if (status.running || status.pending) throw Error("duplicate wake")
-    '
-    jq -es 'length == 2' /mnt/requests
-    tmux -S /mnt/t kill-server
     ! grep -q 'LOCAL_ENGINEERING\|/AGENTS.md' /mnt/raw || exit 1
     jq -es '.[0] | tostring | contains("# Orchestration") and (contains("LOCAL_ENGINEERING")|not)' /mnt/requests
   else

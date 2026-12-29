@@ -46,8 +46,8 @@ export async function launch(action: string) {
       if (current) path = snapshot(current)
     }
     const mode = foreground ? "foreground" : "background"
-    // These callers don't wait to contact the socket after launching.
-    const initial = foreground || action === "context" ? "contact" : ""
+    // Foreground launch does not contact the socket again.
+    const initial = foreground ? "contact" : ""
     const supervisor = `${path}/src/daemon/supervise.ts`
     const child = Bun.spawn([process.execPath, supervisor, mode, "", initial], {
       cwd: root,
@@ -70,12 +70,12 @@ export async function launch(action: string) {
 }
 
 // Only retry contact. Once a command has been sent, a lost reply is ambiguous.
-async function contact(context: boolean) {
+async function contact() {
   if (!existsSync(socket)) return
   try {
-    const response = await fetch(context ? "http://localhost/context" : "http://localhost/contact", {
+    const response = await fetch("http://localhost/contact", {
       unix: socket,
-      signal: AbortSignal.timeout(context ? 250 : 18_000),
+      signal: AbortSignal.timeout(18_000),
     })
     await response.text()
     return response.status
@@ -85,14 +85,12 @@ async function contact(context: boolean) {
 }
 
 export async function connect(action: string) {
-  const context = action === "context"
-  if (context && !existsSync(`${directory}/workflow.sqlite`)) return false
   const started = performance.now()
   let draining: number | undefined
   let launched = false
   do {
     if (stopped()) throw new Error(resume)
-    const status = await contact(context)
+    const status = await contact()
     if (status === 204 || status === 405) return true
     if (status === 503) {
       draining ??= performance.now()
@@ -103,10 +101,9 @@ export async function connect(action: string) {
       await launch(action)
       launched = true
     }
-    if (context) return false
     await Bun.sleep(50)
   } while (performance.now() - started < 20_000)
-  throw new Error(`Workflow draining or unavailable; retry with identical input and the same request ID. See ${log}`)
+  throw new Error(`Workflow draining or unavailable. See ${log}`)
 }
 
 // A failed daemon may never reach /contact. While stopped, preflight the

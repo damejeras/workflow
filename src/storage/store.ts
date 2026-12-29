@@ -14,11 +14,13 @@ function objective(id: number, body: string): Objective {
 
 export class Store {
   db: Database
+  changed?: () => void
 
   constructor(path: string) {
     this.db = new Database(path, { create: true, strict: true })
     const schema = readFileSync(`${import.meta.dir}/schema.sql`, "utf8")
     const events = readFileSync(`${import.meta.dir}/events.sql`, "utf8")
+    const inbox = readFileSync(`${import.meta.dir}/inbox.sql`, "utf8")
     const expected = new Database(":memory:")
     try {
       expected.exec(schema)
@@ -27,15 +29,20 @@ export class Store {
       const shape = (db: Database) =>
         JSON.stringify(db.query("SELECT type,name,sql FROM sqlite_schema ORDER BY type,name").all())
       expected.exec(events)
+      const legacy = shape(expected)
+      expected.exec(inbox)
       if (version(this.db) !== 0 || version(expected) !== 0)
         throw new Error("Unsupported workflow state version; expected 0")
       const actual = shape(this.db)
-      if (actual !== "[]" && actual !== shape(expected))
+      if (actual !== "[]" && actual !== legacy && actual !== shape(expected))
         throw new Error("Incompatible workflow state schema")
-      if (actual === "[]")
+      if (actual === "[]" || actual === legacy)
         this.db.transaction(() => {
-          this.db.exec(schema)
-          this.db.exec(events)
+          if (actual === "[]") {
+            this.db.exec(schema)
+            this.db.exec(events)
+          }
+          this.db.exec(inbox)
         })()
       this.db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000")
     } catch (error) {
@@ -57,18 +64,19 @@ export class Store {
     return { ...body, id: Number(row.lastInsertRowid) }
   }
 
-  private notify(id: number, kind: "blocked" | "integrated" | "satisfied") {
+  private notify(id: number, kind: "blocked" | "integrated" | "satisfied", detail: string) {
     this.db.run(
-      `INSERT INTO events(session,objective,kind)
-       SELECT session,objective,? FROM subscriptions WHERE objective=?`,
-      [kind, id],
+      `INSERT OR REPLACE INTO inbox
+       SELECT session,objective,?,? FROM subscriptions WHERE objective=?`,
+      [kind, detail, id],
     )
+    this.changed?.()
   }
 
   save(o: Objective) {
     const update = () => {
       if (o.intervention && this.get(o.id)?.intervention?.ref !== o.intervention.ref)
-        this.notify(o.id, "blocked")
+        this.notify(o.id, "blocked", o.intervention.ref)
       this.update(o)
     }
     if (this.db.inTransaction || !o.intervention) return update()
@@ -95,7 +103,8 @@ export class Store {
   }
 
   close(o: Objective, text: string, cleanupCommit?: string) {
-    if (o.phase !== "withdrawing") this.notify(o.id, o.phase === "landing" ? "integrated" : "satisfied")
+    if (o.phase === "withdrawing") this.changed?.()
+    else this.notify(o.id, o.phase === "landing" ? "integrated" : "satisfied", o.assessment!.account)
     this.db.run("INSERT INTO accounts VALUES (?,?)", [o.id, `${o.name} (${o.repository}): ${text}`])
     if (cleanupCommit)
       this.db.run("INSERT INTO cleanup(name,repository,commit_id) VALUES (?,?,?)", [o.name, o.repository, cleanupCommit])
@@ -124,13 +133,15 @@ export class Store {
       .get()
   }
 
-  participates(session: string) {
-    return !!this.db.query("SELECT 1 FROM orchestrators WHERE session=?").get(session)
-  }
-
   subscribe(session: string, id: number) {
     this.db.run("INSERT OR IGNORE INTO orchestrators(session) VALUES (?)", [session])
-    this.db.run("INSERT OR IGNORE INTO subscriptions VALUES (?,?)", [session, id])
+    if (this.db.run("INSERT OR IGNORE INTO subscriptions VALUES (?,?)", [session, id]).changes) {
+      const b = this.get(id)?.intervention
+      if (b) {
+        this.db.run("INSERT INTO inbox VALUES (?,?,'blocked',?)", [session, id, b.ref])
+        this.changed?.()
+      }
+    }
   }
 
   accounts() {

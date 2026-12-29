@@ -6,7 +6,7 @@ The daemon verifies the approved Git revision and integrates locally. Each proje
 has its own Git history in `repositories/<folder>/main/`. One daemon manages
 the workspace queue and assigns IDs across repositories.
 
-**Already installed?** [Drain old work and start fresh](../config/README.md#upgrade).
+**Already installed?** [Check the upgrade instructions](../config/README.md#upgrade).
 Save any local files that overlap the new guides or source directories.
 
 ## Install
@@ -42,7 +42,7 @@ to pause coordination and `./bin/wf start` to resume.
 Commands print concise text. Use `./bin/wf show ID` for the full contract.
 For automation, append `--json` to reads or mutations (for example,
 `./bin/wf show 9 --json`). It changes only the successful result on stdout;
-errors stay on stderr. You can switch formats when retrying the same request.
+errors stay on stderr. For commands with request IDs, you can switch formats on retry.
 
 - [Objectives, decisions and local integration](../objectives/README.md)
 - [Project files in new worktrees](../templates/README.md)

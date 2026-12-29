@@ -1,19 +1,26 @@
+import { join } from "node:path"
 import { log } from "./control"
 import { mutation } from "../commands"
 import { find, describe, requireText, type Command } from "../request"
 import { evaluate } from "../objectives/evaluate"
 import { snapshot } from "../objectives/objective"
 import { render } from "../view/render"
-import { context, overview } from "./context"
+import { overview } from "./context"
 import type { Coordinator } from "./reconcile"
+import { Inbox } from "./inbox"
+import { create } from "../objectives/create"
+import { intervene } from "../interventions/resolve"
 
 export class Service {
+  readonly inbox: Inbox
   viewError?: string
 
   constructor(
     readonly engine: Coordinator,
     readonly ask?: Parameters<typeof evaluate>[3],
-  ) {}
+  ) {
+    this.inbox = new Inbox(engine.store, engine.paused)
+  }
 
   publish() {
     try {
@@ -25,36 +32,25 @@ export class Service {
     }
   }
 
-  async handle(c: Command) {
+  async handle(c: Command, signal?: AbortSignal) {
     const { store, root, sessions, config, busy } = this.engine
     const { action, target, session, args } = c
-    if (action !== "create" && args.repository !== undefined)
+    if (args.repository !== undefined)
       throw new Error("--repository is fixed at creation")
     if (args.follow !== undefined && (action !== "show" || args.follow !== "true"))
       throw new Error("Use show ID --follow")
     // Retired commands must not replay old receipts during an upgrade.
-    if (["attach", "subscribe", "acquire", "release", "takeover"].includes(action))
+    if (["attach", "subscribe", "acquire", "release", "takeover", "create", "resolve", "context"].includes(action))
       throw new Error(`Unknown operation: ${action}`)
     if (args.takeover !== undefined) throw new Error("Unknown option --takeover")
-    if (action === "context") {
-      if (args.received !== undefined) {
-        store.db.run(
-          "UPDATE events SET injected=1 WHERE session=? AND injected=0 AND message IS NOT NULL AND id<=?",
-          [session, Number(args.received)],
-        )
-        return ""
-      }
-      return context(store, session)
-    }
     if (action === "list") return { ...overview(store), viewError: this.viewError }
     if (action === "show" && args.follow === undefined) return describe(find(store, target))
     if (action === "status")
       return { workspace: root, state: "running", pid: process.pid, log, viewError: this.viewError, hold: store.hold() }
     if (!/^ses_[a-zA-Z0-9_-]+$/.test(session)) throw new Error("Run in OpenCode")
-    const submission = action === "create" || action === "revise" ||
-      (action === "resolve" && args.contract !== undefined)
+    const submission = action === "delegate" || action === "revise"
     if (args.force !== undefined && !submission)
-      throw new Error("--force applies only to create, revise and resolve with --file")
+      throw new Error("--force applies only to delegate and revise")
     async function requireRoot() {
       if (!(await sessions.root(session, root)))
         throw new Error("Expected an independent workspace root session")
@@ -67,17 +63,36 @@ export class Service {
         return { ...describe(o), following: true }
       })()
     }
-    const change = mutation(store, c, config)
+    const screen = async () => {
+      const contract = requireText(args.contract, "contract")
+      const concerns = await evaluate(contract, config.evaluator, config.jevThreshold, this.ask)
+      if (args.force !== "true" && concerns.length) throw new Error(concerns.join("\n"))
+    }
+    if (["receive", "respond", "delegate"].includes(action)) {
+      if (args.request !== undefined) throw new Error("Unexpected --request")
+      if (action === "receive") return this.inbox.receive(session, requireRoot, signal)
+      await requireRoot()
+      let result
+      if (action === "respond") {
+        result = store.db.transaction(() => intervene(store, c))()
+      } else {
+        if (!target || target === "." || target === ".." || target.includes("/"))
+          throw new Error("Expected exact repository folder name")
+        const repository = join(root, "repositories", target, "main")
+        await this.engine.git(repository).checkout()
+        await screen()
+        result = store.db.transaction(() => create(store, c, config, repository))()
+      }
+      this.publish()
+      return result
+    }
+    const change = mutation(store, c)
     const prior = change.replay()
     if (prior) return prior
     if (action !== "report") await requireRoot()
     if (submission) {
-      const contract = requireText(args.contract, "--file")
       try {
-        if (action === "create")
-          await this.engine.git(requireText(args.repository, "--repository")).checkout()
-        const concerns = await evaluate(contract, config.evaluator, config.jevThreshold, this.ask)
-        if (args.force !== "true" && concerns.length) throw new Error(concerns.join("\n"))
+        await screen()
       } catch (error) {
         // An identical request may have committed while Jev was running.
         const concurrent = change.replay()

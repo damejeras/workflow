@@ -64,10 +64,9 @@ test("interrupt preserves pending input; active, pending and waiting are indepen
   expect(await service.status(id)).toEqual({ running: false, waiting: true, pending: true, updated: time.updated })
 })
 
-test("root guidance survives empty and offline lookups; only participating roots get status", async () => {
+test("only eligible roots get static guidance", async () => {
   let session: Session = { id, location, time }
   const service = client(async () => ({ data: session }))
-  let lookups = 0
   const run = async () => {
     const system: { type: "text"; text: string }[] = []
     await register({
@@ -79,22 +78,17 @@ test("root guidance survives empty and offline lookups; only participating roots
           await callback({ sessionID: session.id, system })
         },
       },
-    }, async key => {
-      lookups++
-      if (key === "ses_error") throw new Error("offline")
-      return key === id ? "notice" : ""
     })
     return system
   }
   expect(await service.root(id, directory)).toBe(true)
   const guidance = { type: "text", text: expect.stringContaining("# Orchestration") }
-  expect(await run()).toEqual([guidance, { type: "text", text: "notice" }])
+  expect(await run()).toEqual([guidance])
   for (const change of [{ time: { ...time, archived: 1 } }, { parentID: "ses_parent" }, { metadata }, { location: { directory: "/" } }]) {
     session = { id, location, time, ...change }
     expect(await service.root(id, directory)).toBe(false)
     expect(await run()).toEqual([])
   }
-  expect(lookups).toBe(1)
   session = { id: "ses_fork", fork: { sessionID: id }, location, time }
   expect(await run()).toEqual([guidance])
   session = { id: "ses_error", location, time }
