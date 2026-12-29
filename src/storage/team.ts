@@ -23,11 +23,10 @@ export function team(store: Store, id: number) {
 }
 
 export function attached(store: Store, o: Objective) {
-  return !o.team || alive(team(store, o.id).waiter)
+  return alive(team(store, o.id).waiter)
 }
 
 export function waiting(store: Store, o: Objective) {
-  if (!o.team) return
   const t = team(store, o.id)
   return alive(t.waiter) ? `live (${t.listener})` : "missing; inspect before wf recover"
 }
@@ -54,7 +53,6 @@ export function expire(store: Store, o: Objective, reason: string) {
   store.db.transaction(() => {
     const t = team(store, o.id)
     if (t.started || t.outcome) return
-    // Close as withdrawn so CLI dependencies cannot start on an expired prerequisite.
     o.phase = "withdrawing"
     store.close(o, reason, o.checkoutBase)
     store.db.run("UPDATE teams SET outcome=?, retire=? WHERE id=?", [

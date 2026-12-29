@@ -43,7 +43,6 @@ The worker and reviewer record matching reports separately. The daemon checks
 their round, base, exact commit (which binds its message) or unchanged primary,
 then handles local integration. Success is just `{commit: sha}` or `{unchanged: sha}`.
 Idle sessions, approval chat and a pending hold cannot finish the call.
-CLI-only work keeps its original reporting and inbox protocol.
 
 ### Recover a lost team call
 
@@ -71,32 +70,26 @@ CLI-only work keeps its original reporting and inbox protocol.
   Never use matching text to restart stopped work. A genuinely new repeat needs
   owner authorization and a distinct contract explaining why.
 
-## CLI delegation
-
-
+## Preparing and inspecting assignments
 
 Start OpenCode in the workspace root. Any independent, unarchived root session
 outside an engineering assignment can orchestrate work. Terminals and subagents
-can inspect work with `list`, `status` and `show ID` without following it.
+can inspect work with `list`, `status` and `show ID`.
 
 `OPENCODE_SESSION_ID` identifies the caller. Mutations take their session identity from the OpenCode environment.
 The workspace and socket are private to the local user. IDs identify cooperative agents; this is not
-authentication against other code running as that user. Forks follow independently.
+authentication against other code running as that user.
 
 Discuss the outcome before authorizing work. Prepare a Markdown contract outside `objectives/`
 describing the desired condition, why it matters, scope, constraints, owner decisions and observable
-criteria. Use the first heading as the title. Check related work. Once explicitly authorized:
-
-```sh
-./bin/wf delegate shop < /path/to/contract.md
-```
+criteria. Use the first heading as the title. Check related work. Start authorized work only with `tools.team.delegate` as shown above.
 
 Supply the exact folder name in `repositories/<folder>/main` even for one project.
 Paths, aliases, symlinks and linked worktrees are rejected. The target stays fixed.
 Both peers share a sibling worktree. The directory name `main` is independent of
 the branch name; the daemon pins each repository's branch on first use.
 
-`delegate` and `revise` automatically send the exact
+`tools.team.delegate` and `wf revise` automatically send the exact
 contract to Jev via OpenCode. A quality rejection leaves work unchanged and lists only
 the concerns, including uncertain findings. For example, if the only concern is a possible
 conflict, the message is “Requirements may conflict.” Successful submissions include no
@@ -105,27 +98,14 @@ evaluation commentary.
 Jev screens the text. Use engineering judgment to check practical consequences and
 domain-specific loopholes.
 
-Try without `--force` first and address concerns where possible. Use your judgment to resubmit
-individual exceptions with `--force` without asking permission each time.
+Address concerns before considering `force: true` (or `--force` for revision).
 Only quality findings can be overridden. An unavailable or invalid evaluation still blocks submission.
 If false positives recur, present evidence to the owner and obtain explicit approval before
 changing Jev’s configuration or commissioning a change.
 
-Every successful CLI delegation creates fresh work, follows it and returns after admission.
-Inspect after a lost reply before delegating again. Pass `--after 5,7` to wait for earlier
-objectives in any repository of this workspace. Use `./bin/wf show 11 --follow`
-to inspect and follow existing work, including any current question. Repeating it
-refreshes details. A closed objective cannot be followed. Multiple sessions can
-follow independently. Following grants no authority.
-
-Run `./bin/wf receive` as a [background shell tool](../config/README.md#session-inbox).
-One call covers all followed work, including later delegations. It returns unread
-questions and completion summaries together. Receiving never acknowledges accounts.
-
 The worker and reviewer talk directly. Each chooses and runs checks under the project's
-engineering standards. Approval covers the exact commit and its message. The worker reports
-their conclusion using the assignment instructions. The daemon trusts that report of independent approval. Inspect the
-reviewer's session if uncertain. No-change fulfilment is checked against the current primary revision.
+engineering standards. Approval covers the exact commit and its message. Both peers submit their own evidence.
+No-change fulfilment is checked against the current primary revision.
 Approved changes land locally, one fast-forward at a time per repository. A blocked landing
 leaves other repositories free to integrate. If the primary advances, the same pair
 reassesses the change at the new tip.
@@ -144,8 +124,7 @@ the objective or repeating the merge.
 ## When a question needs attention
 
 Use `./bin/wf list` to find blockers and `./bin/wf show ID` to check the current
-question and reference. Any eligible root can answer directly, even without
-following. Resolve issues within existing authority and consult the owner on
+question and reference. Any eligible root can answer directly. Resolve issues within existing authority and consult the owner on
 consequential choices. Amendments require owner authorization and evaluation.
 
 ```sh

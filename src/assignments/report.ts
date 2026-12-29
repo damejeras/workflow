@@ -1,12 +1,12 @@
 import { find, requireText, type Command } from "../request"
 import type { Store } from "../storage/store"
-import { attention } from "../objectives/objective"
+import { attention, requireVerdict } from "../objectives/objective"
 
 export function report(store: Store, c: Command) {
   const { args } = c
   const o = find(store, c.target)
   const reviewing = c.action === "verdict"
-  if (reviewing && (!o.team || o.worker === o.reviewer || args.question))
+  if (o.worker === o.reviewer || (reviewing && args.question))
     throw new Error("Expected independent team verdict")
   if ((reviewing ? o.reviewer : o.worker) !== c.session || o.round !== args.round || o.phase !== "working" || o.intervention)
     throw new Error("Obsolete or unassigned report. Check the current instructions.")
@@ -25,8 +25,7 @@ export function report(store: Store, c: Command) {
       store.save(o)
       return { id: o.id, accepted: true }
     }
-    if (o.team && (o.verdict?.round !== o.round || o.verdict.base !== base || o.verdict.commit !== args.commit))
-      throw new Error("Missing matching independent reviewer verdict for this round")
+    requireVerdict(o, base, args.commit)
     o.assessment = {
       commit: args.commit,
       base,

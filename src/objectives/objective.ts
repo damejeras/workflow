@@ -22,7 +22,6 @@ export interface Objective {
   contract: string
   revision: number
   origin: string
-  team?: boolean
   prepared?: string[]
   verdict?: { round: string; base: string; commit?: string; evidence: string }
   alert?: "permission" | "idle"
@@ -32,7 +31,6 @@ export interface Objective {
   workerModel: string
   reviewerModel: string
   phase: Phase
-  dependsOn: number[]
   base?: string
   checkoutBase?: string
   commissioned?: boolean
@@ -49,11 +47,18 @@ export interface Objective {
   retryAt?: number
   outageSince?: number
   failure?: string
-  nudges: number
   nudge?: string
   readySince?: number
   reconciliations: number
   priorityUntil?: number
+}
+
+// The Git object ID binds the exact tree, parent and commit message.
+export function requireVerdict(o: Objective, base: string, commit?: string) {
+  const v = o.verdict
+  if (!v || o.worker === o.reviewer || base !== o.base || v.round !== o.round ||
+      v.base !== base || v.commit !== commit)
+    throw new Error("Missing matching independent reviewer verdict for this round")
 }
 
 export function token(prefix = "") {
@@ -71,7 +76,7 @@ export function progress(o: Objective) {
   if (o.phase === "provision" && o.commissioned) return "Resuming the existing pair"
   switch (o.phase) {
     case "provision":
-      return o.dependsOn.length ? `Depends on ${o.dependsOn.join(", ")}` : "Awaiting assignment"
+      return "Awaiting assignment"
     case "dispatch":
       return "Delivering instructions"
     case "working":
@@ -96,7 +101,6 @@ export function dispatch(o: Objective, instruction: string) {
   o.instruction = instruction
   o.assessment = o.verdict = o.alert = o.activity = undefined
   o.nudge = undefined
-  o.nudges = 0
   o.dispatch = undefined
   o.phase = "provision"
 }

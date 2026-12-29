@@ -8,7 +8,7 @@ export function intervene(store: Store, c: Command) {
   const b = o.intervention
   o.lastDecision = requireText(c.args.answer, "decision and reasoning")
   o.intervention = undefined
-  o.attempts = o.reconciliations = o.nudges = 0
+  o.attempts = o.reconciliations = 0
   o.retryAt = o.failure = o.priorityUntil = o.outageSince = undefined
   o.updated = store.now()
   if (b.resumePair) {

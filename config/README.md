@@ -2,40 +2,28 @@
 
 ## Upgrade
 
-**Existing `repositories/<folder>/main` layout:** keep your checkout and state.
-Use `./bin/wf status` after installing the update to activate the new CLI.
-Open assignments, sessions, blocked questions, receipts and pending accounts survive.
-The team tables and any missing inbox are added transactionally on first startup. Each follower gets the current
-question, even if the old plugin showed a notice. Uninjected completions use the
-pending account where available; the previous format retained no summary after
-account acknowledgment. Legacy event rows remain intact. Older runtimes cannot
-open the extended schema; back up while stopped before upgrading.
+Upgrade in place from team-capable 533a130. Earlier versions are outside this
+upgrade path. Keep the same physical workspace and private state directory.
 
-**Older `worktrees/main` layout only:** use a fresh workspace and private state.
+1. Pause new submissions. On the previous version run `./bin/wf list`.
+   Every open assignment must have a team waiter entry (live or missing).
+   Finish or, with owner authorization, withdraw any CLI assignments on
+   that version and wait for them to disappear. Review pending accounts.
+2. Back up the checkout and private state while stopped. An explicit stop
+   cancels waits; plan for [recovery by ID](../objectives/README.md#recover-a-lost-team-call).
+   Install the clean committed update and run `./bin/wf start`. For a live
+   handover after draining CLI work, use `./bin/wf status` after updating.
+3. Check `./bin/wf status --json` for matching running and available digests
+   and inspect `./bin/wf list`. Enable [the plugin](#opencode) for new work.
+   Only `tools.team.delegate` starts assignments.
 
-1. Let all old work finish. Check `./bin/wf list`, resolve cleanup failures,
-   account for retained worktrees and pending reports, and settle any release
-   hold. Stop the old workspace with its own `./bin/wf stop` and wait for
-   confirmation. Keep its checkout, local files and private state backed up.
-2. Clone the new workflow into a **new physical directory**. The private state
-   key is the first 20 hex characters of SHA-256 of `pwd -P` without the newline.
-   Before running `bin/wf` or opening OpenCode, verify this location is unused:
-   ```sh
-   key=$(printf %s "$(pwd -P)" | sha256sum)
-   state=${XDG_STATE_HOME:-$HOME/.local/state}/workflow/${key:0:20}
-   test ! -e "$state" && test ! -L "$state"
-   ```
-   If it exists, choose another fresh workspace path. Even a new clone at an old
-   path can launch the cached `current/src/cli.ts` and pinned daemon. Do not copy
-   the old state or runtime. IDs, subscriptions and holds start fresh.
-3. Clone each project into `repositories/<folder>/main`. Include local-only
-   commits and check the intended branch before first use. Review local settings,
-   hooks, skills and automation for project-specific paths. Put each project's
-   selected templates in `templates/<folder>/`. Keep project instructions out
-   of shared parent directories and shared OpenCode settings.
-4. Run `./bin/setup`, then `./bin/wf status --json`. Confirm the running and available
-   digests agree and `./bin/wf list` is empty. Start fresh sessions in
-   the new workspace root.
+The upgrade preserves IDs, open teams, recovery information, outcomes,
+receipts, pending accounts, cleanup and release holds. It permanently drops
+subscriptions, unread notices and old events. Validation refuses outstanding
+CLI work before migration. Check stderr or the daemon log for affected IDs.
+If refused, restore the previous source version, resume it if stopped,
+resolve those assignments there, then retry with a stop and start. Do not
+edit the database. Older runtimes cannot open the migrated schema.
 
 ## Settings
 
@@ -96,8 +84,7 @@ needs one manual stop and start to enable it.
 
 Staged, unstaged or untracked runtime changes defer adoption (`pending: dirty`).
 When clean, the service checks the candidate launcher, daemon, CLI, configuration
-and storage against a private SQLite copy. During `draining`, status stays available;
-pending receives are interrupted before other jobs drain. For commands with request IDs, retry with identical input and the original ID. Accepted requests,
+and storage against a private SQLite copy. During `draining`, status stays available. For commands with request IDs, retry with identical input and the original ID. Accepted requests,
 merges and hooks finish before the launcher rechecks the checkout and replaces itself.
 The new daemon resumes from the same records and sessions. Stop takes precedence.
 At takeover the launcher switches the state directory's `current` link before launching
@@ -124,9 +111,9 @@ After takeover there is no automatic rollback. If the daemon cannot stay up:
 
 If the installed shell script itself is broken, run `bun STATE/current/src/cli.ts status`
 with STATE replaced by the workspace state directory, and restore the script.
-Startup requires an empty database or the exact [workflow](../src/storage/schema.sql)
-and [event](../src/storage/events.sql) schema at SQLite user version 0, with or without
-the [session inbox](../src/storage/inbox.sql).
+Startup requires an empty database, the exact 533a130 schema or the current
+[workflow](../src/storage/schema.sql) and [team](../src/storage/team.sql)
+schema at SQLite user version 0.
 On a storage refusal keep the database and WAL together, stop coordination, back up
 the state directory and restore compatible code. Never reset a version marker to force startup.
 
@@ -134,8 +121,7 @@ the state directory and restore compatible code. Never reset a version marker to
 
 Setup creates an ignored root `opencode.json` with `"plugins": ["./src/opencode"]`
 if missing. Setup leaves an existing file untouched and rejects the old plugin
-path. Add the plugin to enable background teams and guidance, or omit
-it to use the CLI alone. With the plugin, independent root sessions receive
+path. Add the plugin to enable delegation and guidance. With the plugin, independent root sessions receive
 [orchestration guidance](../src/opencode/orchestrator.md) on their first
 prompt, even offline. Project sessions use their own instructions.
 See [background delegation and recovery](../objectives/README.md#one-background-team-call).
@@ -145,23 +131,7 @@ Run `./src/tests/team` with the same prerequisites as the context probe below
 to exercise Code Mode, a loopback provider, fake model catalog and Jev responses,
 direct clarification, daemon handover, parallel waits and restart recovery.
 
-### Session inbox
-
-Use `./bin/wf receive` in a background OpenCode shell call without a timeout.
-One pending call per session is allowed. It waits while any followed objective
-is open, including after a question has been read. New delegations during the
-wait count too. Withdrawal closes work without sending a completion; when
-nothing remains the result is empty. A new question replaces any obsolete one.
-Completion summaries survive closure, account acknowledgment and restart.
-
-Each call ends after one batch. OpenCode can resume an idle session when the
-tool finishes. No automation, daemon prompt or plugin is needed. There is no
-delivery acknowledgment or redelivery after the daemon returns a result.
-Use `./bin/wf list` and `show ID` to check facts after a lost reply. Updates grant
-no authority and never acknowledge owner accounts.
-
-Run `WF_LONG_WAIT=1 ./bin/test` to include an 85-second idle CLI wait. The
-default uses a shorter wait. For an optional isolated OpenCode 2.6.7 check,
+For an optional isolated OpenCode 2.6.7 check,
 run `./src/tests/context` with `jq`, `ip`, an available `/mnt` mount point and user
 namespaces enabled. A private home, network and local provider exercise a
 background shell tool, verify the session goes idle and check the next model
@@ -218,7 +188,7 @@ manual Git operation, or cleanup. Remove `config/hooks.ts` to disable future cal
 - [Lifecycle](../src/objectives/), [interventions](../src/interventions/), [worker reporting](../src/assignments/).
 - [Daemon decisions](../src/daemon/reconcile.ts), [local Git safety](../src/delivery/git.ts).
 - [SQLite schema](../src/storage/schema.sql), [Markdown view](../src/view/render.ts).
-- [OpenCode session bridge and optional plugin](../src/opencode/), [CLI](../src/cli.ts).
+- [OpenCode session bridge and plugin](../src/opencode/), [CLI](../src/cli.ts).
 
 Before relying on unattended integration, exercise a disposable objective with the actual providers,
 permissions, project tests and hooks. Verify peers can exchange messages across the worktree, survive

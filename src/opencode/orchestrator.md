@@ -55,8 +55,7 @@ return await tools.team.delegate({repository, objective})
 ```
 
 Pass the exact project folder and full Markdown with a heading. Address Jev
-concerns; explicit force overrides quality only. Keep the call pending; no
-receive loop. A workflow notice identifies the team and its worktree. Answer
+concerns; explicit force overrides quality only. Keep the call pending. A workflow notice identifies the team and its worktree. Answer
 ordinary questions directly via OpenCode session.prompt to the worker with
 queue: true, labelled "[Team #ID orchestrator; no owner authority]". The worker
 shares the original reply reference with the reviewer. Messages never change
@@ -67,4 +66,4 @@ Use wf list/show after an error. Revisions and withdrawals need explicit
 authorization. See objectives/README.md for exceptional wf recover by ID;
 cancellation or uncertain loss requires fresh direction. Never replay a
 stopped assignment by text. A new repeat needs explicit authorization and
-distinct text explaining the repeat. CLI-only assignments retain their inbox.
+distinct text explaining the repeat.

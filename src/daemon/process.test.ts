@@ -1,3 +1,4 @@
+import { waiter } from "../opencode/waiter"
 import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
 import { digest } from "../objectives/evaluate"
@@ -6,6 +7,11 @@ import { gitProject } from "../delivery/git"
 import { appendFileSync, realpathSync, existsSync, readFileSync, unlinkSync, mkdirSync, cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
+
+function addTeam(store: Store, waiter: string | null = null) {
+  store.db.run(`INSERT INTO teams(id,caller,invocation,fingerprint,waiter,listener,notice,started)
+    VALUES(1,'ses_owner','call','digest',?,'ses_owner','msg_notice',1)`, [waiter])
+}
 
 function rootLookup(root: string) {
   return `
@@ -99,10 +105,11 @@ test("CLI separates workflow records from multiline data", () => {
     reopened.create({
       name: "001-choice", repository, title: "Choice", contract, revision: 2, origin: "ses_owner",
       worker: "ses_worker", reviewer: "ses_reviewer", workerModel: "a/gpt", reviewerModel: "b/opus",
-      phase: "working", dependsOn: [], round: "work_1", instruction: "", updated: reopened.now(),
-      attempts: 0, nudges: 0, reconciliations: 0,
+      phase: "working", round: "work_1", instruction: "", updated: reopened.now(),
+      attempts: 0, reconciliations: 0,
       intervention: { ref: "int_current", question: "Which?\r\n#2 active", recommendation: "Use A" },
     })
+    addTeam(reopened)
     reopened.db.close()
     expect(JSON.parse(wf("start", "--json")).state).toBe("running")
     const busy = wf("list")
@@ -115,9 +122,10 @@ test("CLI separates workflow records from multiline data", () => {
     for (const action of ["attach", "subscribe", "acquire", "release", "takeover"])
       expect(run("./bin/wf", action, "1", "--request", "removed").exitCode).not.toBe(0)
     expect(run("./bin/wf", "resolve", "1", "--takeover").stderr.toString()).toContain("takeover")
-    expect(wf("show", "1", "--follow")).toContain("Following #1")
-    expect(JSON.parse(wf("show", "1", "--follow", "--json")).following).toBe(true)
-    expect(wf("receive")).toContain("int_current · Question: Which?\n  | #2 active\n  Recommendation: Use A")
+    const before = wf("show", "1", "--json")
+    for (const args of [["delegate", "shop"], ["receive"], ["show", "1", "--follow"], ["stop", "--after=1"]])
+      expect(run("./bin/wf", ...args).exitCode).toBe(1)
+    expect(wf("show", "1", "--json")).toBe(before)
     expect(wf("respond", "int_current", "A because safe")).toContain("Resolved question for #1")
     expect(run("./bin/wf", "respond", "int_current", "A because safe").stderr.toString()).toContain("Stale")
     expect(JSON.parse(wf("stop", "--json")).state).toBe("stopped")
@@ -127,14 +135,22 @@ test("CLI separates workflow records from multiline data", () => {
   }
 }, 15000)
 
-test("CLI screens exact Markdown every time and queues identical delegations separately", () => {
-  const { root, run, state, env, provider } = workspace()
+test("CLI revision screens exact Markdown; force only overrides quality concerns", () => {
+  const { root, state, run, provider } = workspace()
   try {
     mkdirSync(state, { recursive: true })
     const store = new Store(join(state, "workflow.sqlite"))
-    const text = "Preamble\n\n```\n# ignored\n```\n## **Test** ###\n# later\n"
-    store.db.run("INSERT INTO evaluations VALUES (?,?)", [digest(text), env.OPENCODE_SESSION_ID])
+    store.create({
+      name: "001-choice", repository: join(root, "repositories/shop/main"),
+      title: "Choice", contract: "# Choice", revision: 1, origin: "ses_owner",
+      worker: "ses_worker", reviewer: "ses_reviewer", workerModel: "a/gpt", reviewerModel: "b/opus",
+      phase: "working", round: "work_1", instruction: "", updated: store.now(),
+      attempts: 0, reconciliations: 0,
+    })
+    addTeam(store)
     store.db.close()
+    const text = "Preamble\n\n```\n# ignored\n```\n## **Test** ###\n# later\n"
+    writeFileSync(join(root, "contract.md"), text)
     writeFileSync(join(root, "config/workflow.json"), JSON.stringify({ jevThreshold: 0.9 }))
     provider(`
       const [, , api, operation, flag, payload] = process.argv
@@ -147,31 +163,33 @@ test("CLI screens exact Markdown every time and queues identical delegations sep
       console.log(JSON.stringify({data: {answers}}))
       process.exit(0)
     `)
-    const create = (...flags: string[]) => Bun.spawnSync(["./bin/wf", "delegate", "shop", ...flags], {
-      cwd: root, env, stdin: Buffer.from(text), timeout: 5000,
-    })
-    expect(create("--authorized", "x").exitCode).not.toBe(0)
-    expect(create("--request", "x").exitCode).not.toBe(0)
-    const rejected = create()
-    expect(rejected.exitCode).not.toBe(0)
-    expect(rejected.stdout.toString()).toBe("")
-    expect(rejected.stderr.toString()).toBe("Requirements may conflict.\n")
-    expect(JSON.parse(run("./bin/wf", "list", "--json").stdout.toString()).objectives).toEqual([])
-    expect(create("--json").stderr.toString()).toBe("Requirements may conflict.\n")
-    const forced = create("--force", "--json")
-    expect(forced.stderr.toString()).toBe("")
-    expect(JSON.parse(forced.stdout.toString())).toEqual({
-      id: 1, name: "001-test", repository: join(root, "repositories/shop/main"),
-      worker: expect.any(String), reviewer: expect.any(String), state: "queued",
-    })
-    expect(JSON.parse(create("--force", "--json").stdout.toString()).id).toBe(2)
+    const revise = (request: string, ...flags: string[]) =>
+      run("./bin/wf", "revise", "1", "--request", request, "--revision", "1", "--file", "contract.md", ...flags)
+    expect(revise("first").stderr.toString()).toBe("Requirements may conflict.\n")
+    expect(revise("override", "--force").exitCode).toBe(0)
+    const show = JSON.parse(run("./bin/wf", "show", "1", "--json").stdout.toString())
+    expect(show).toMatchObject({ title: "Test", contract: text, revision: 2 })
     provider()
-    expect(create("--force").stderr.toString()).toContain("unavailable")
+    expect(revise("offline", "--force").stderr.toString()).toContain("unavailable")
   } finally {
     run("./bin/wf", "stop")
     rmSync(root, { recursive: true, force: true })
   }
-}, 15000)
+})
+
+test("retired CLI requests fail before starting a writer", () => {
+  const { root, state, run } = workspace()
+  try {
+    for (const args of [["delegate", "shop"], ["delegate", "shop", "--after", "1"],
+      ["receive"], ["show", "1", "--follow"], ["revise", "1", "--after=2"]]) {
+      expect(run("./bin/wf", ...args).exitCode).toBe(1)
+      expect(existsSync(state)).toBe(false)
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test("the CLI connects to one local writer; a killed daemon can restart", async () => {
   const { root, env, run } = workspace()
   const start = () => Bun.spawn(["./bin/wf", "daemon"], { cwd: root, env, stdout: "pipe", stderr: "pipe" })
@@ -257,6 +275,7 @@ test("CLI contact starts recovery; a crash after merge closes once without anoth
   }
   mkdirSync(state, { recursive: true })
   const store = new Store(join(state, "workflow.sqlite"))
+  const lease = waiter(new AbortController().signal, root)
   try {
     git(main, "config", "user.name", "Test")
     git(main, "config", "user.email", "test@example.org")
@@ -268,12 +287,14 @@ test("CLI contact starts recovery; a crash after merge closes once without anoth
     git(worker, "add", "result")
     git(worker, "commit", "-qm", "deliver")
     const commit = git(worker, "rev-parse", "HEAD")
+    addTeam(store, lease.key)
     store.create({
+      verdict: { commit, base, evidence: "verified", round: "work_1" },
       name, repository: main, title: "change", contract: "deliver", revision: 1, origin: "ses_owner",
       worker: "ses_worker", reviewer: "ses_reviewer", workerModel: "a/gpt", reviewerModel: "b/opus",
-      phase: "landing", dependsOn: [], base, checkoutBase: base, commissioned: true,
+      phase: "landing", base, checkoutBase: base, commissioned: true,
       assessment: { commit, base, evidence: "verified", account: "changed" },
-      round: "work_1", instruction: "", updated: store.now(), attempts: 0, nudges: 0, reconciliations: 0,
+      round: "work_1", instruction: "", updated: store.now(), attempts: 0, reconciliations: 0,
     })
 
     writeFileSync(join(root, "config/hooks.ts"), `
@@ -331,6 +352,7 @@ esac
     expect(readFileSync(join(state, "daemon.log"), "utf8")).toContain("SIGKILL")
   } finally {
     gate.resolve()
+    lease.close()
     hookServer.stop(true)
     store.db.close()
     run("./bin/wf", "stop")
@@ -574,63 +596,10 @@ test("incomplete or modified schemas fail closed", () => {
     db.close()
     expect(() => new Store(path)).toThrow("schema")
     const store = new Store(join(root, "modified.sqlite"))
-    store.db.exec("ALTER TABLE events ADD COLUMN future")
+    store.db.exec("ALTER TABLE teams ADD COLUMN future")
     store.db.close()
     expect(() => new Store(join(root, "modified.sqlite"))).toThrow("schema")
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
 })
-
-test("receive survives an idle wait, delivers a report and releases on handover and stop", async () => {
-  const { root, state, env, run, provider, status, commit } = workspace()
-  const delay = process.env.WF_LONG_WAIT ? 85000 : 400
-  const receive = () => Bun.spawn(["./bin/wf", "receive", "--json"], {
-    cwd: root, env, stdout: "pipe", stderr: "pipe", timeout: delay + 10000,
-  })
-  try {
-    provider()
-    commit()
-    writeFileSync(join(root, "config/workflow.json"), '{"pollSeconds":86400,"idleSeconds":86400}')
-    mkdirSync(state, { recursive: true })
-    const store = new Store(join(state, "workflow.sqlite"))
-    store.create({
-      name: "001-choice", repository: join(root, "repositories/shop/main"), title: "Choice", contract: "# Choice",
-      revision: 1, origin: "ses_caller", worker: "ses_worker", reviewer: "ses_reviewer",
-      workerModel: "a/gpt", reviewerModel: "b/opus", phase: "working", dependsOn: [], round: "work_1",
-      instruction: "", updated: store.now(), attempts: 0, nudges: 0, reconciliations: 0,
-    })
-    store.subscribe("ses_caller", 1)
-    store.db.close()
-    const before = status()
-    const first = receive()
-    await Bun.sleep(delay)
-    expect(first.exitCode).toBeNull()
-    expect(run("./bin/wf", "receive").stderr.toString()).toContain("already pending")
-    const report = Bun.spawnSync(["./bin/wf", "report", "1", "--request", "q", "--round", "work_1",
-      "--question", "Which?", "--recommendation", "A"], { cwd: root, env: { ...env, OPENCODE_SESSION_ID: "ses_worker" } })
-    expect(report.exitCode).toBe(0)
-    expect(await first.exited).toBe(0)
-    const { updates: [q] } = JSON.parse(await first.stdout.text())
-    expect(q).toMatchObject({ objective: 1, question: "Which?", recommendation: "A" })
-    const second = receive()
-    await Bun.sleep(400)
-    appendFileSync(join(root, "src/daemon/start.ts"), "\n// new version\n")
-    commit()
-    expect(status().pid).not.toBe(before.pid)
-    expect(await second.exited).toBe(1)
-    expect(await second.stderr.text()).toContain("interrupted")
-    const third = receive()
-    await Bun.sleep(400)
-    expect(run("./bin/wf", "stop").exitCode).toBe(0)
-    expect(await third.exited).toBe(1)
-    expect(await third.stderr.text()).toContain("interrupted")
-    const answer = "Use A.\nReason: safe."
-    expect(run("./bin/wf", "start").exitCode).toBe(0)
-    expect(Bun.spawnSync(["./bin/wf", "respond", q.ref], { cwd: root, env, stdin: Buffer.from(answer) }).exitCode).toBe(0)
-    expect(JSON.parse(run("./bin/wf", "show", "1", "--json").stdout.toString()).lastDecision).toBe(answer)
-  } finally {
-    run("./bin/wf", "stop")
-    rmSync(root, { recursive: true, force: true })
-  }
-}, 115000)

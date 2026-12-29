@@ -1,8 +1,8 @@
 import { attached, expire, team } from "../storage/team"
 import { OpenCodeUnavailable } from "../opencode/client"
 import { dirname, join } from "node:path"
-import { brief, instructions } from "../assignments/brief"
-import { attention, dispatch, token, type Objective } from "../objectives/objective"
+import { brief } from "../assignments/brief"
+import { attention, dispatch, requireVerdict, token, type Objective } from "../objectives/objective"
 import type { Store } from "../storage/store"
 import type { Config } from "../request"
 import type { gitProject } from "../delivery/git"
@@ -19,8 +19,8 @@ export interface Sessions {
     objective: number
   }): Promise<void>
   send(session: string, message: string, text: string, resume: boolean, delivery?: "queue"): Promise<void>
-  retire?(id: string, directory: string, objective: number): Promise<void>
-  inspect?(id: string, directory: string): Promise<void>
+  retire(id: string, directory: string, objective: number): Promise<void>
+  inspect(id: string, directory: string): Promise<void>
   status(session: string): Promise<SessionStatus>
   interrupt(session: string): Promise<void>
   root(session: string, directory: string): Promise<boolean>
@@ -44,7 +44,7 @@ export class Coordinator {
   async tick() {
     const jobs: Promise<void>[] = []
     const rows = this.store.list().filter(o => {
-      if (!o.team || o.phase === "landing" || o.phase === "withdrawing") return true
+      if (o.phase === "landing" || o.phase === "withdrawing") return true
       const t = team(this.store, o.id)
       const live = attached(this.store, o)
       if (!t.started && !this.busy.has(o.id) && (!live || (t.deadline && this.store.now() >= t.deadline))) {
@@ -71,7 +71,6 @@ export class Coordinator {
         if (o.phase === "assess" || o.phase === "landing") {
           if (eligible?.id !== o.id || (this.store.hold() && o.phase !== "landing")) continue
         }
-        if (o.phase === "provision" && o.dependsOn.some((id) => this.store.get(id))) continue
         this.busy.add(o.id)
         jobs.push(
           this.step(o)
@@ -102,7 +101,7 @@ export class Coordinator {
     if (!live || live.round !== o.round || live.intervention || live.phase !== o.phase) return
     const reason = error instanceof Error ? error.message : String(error)
     live.failure = reason.slice(0, 1200)
-    if (o.team && !team(this.store, o.id).started)
+    if (!team(this.store, o.id).started)
       return expire(this.store, live, live.failure)
     if (error instanceof OpenCodeUnavailable) {
       const now = this.store.now()
@@ -193,14 +192,12 @@ export class Coordinator {
         directory,
         model: role === "worker" ? o.workerModel : o.reviewerModel,
       })
-      if (o.team && !o.commissioned) {
+      if (!o.commissioned) {
         o.prepared = [...new Set([...(o.prepared ?? []), o[role]])]
         this.store.save(o)
       }
     }
-    if (o.team) {
-      for (const id of [o.worker, o.reviewer]) await this.sessions.inspect!(id, directory)
-    }
+    for (const id of [o.worker, o.reviewer]) await this.sessions.inspect(id, directory)
     o.commissioned = true
     o.phase = "dispatch"
     o.dispatch = {
@@ -215,7 +212,6 @@ export class Coordinator {
 
   private canDispatch(o: Objective) {
     if (this.paused() || !attached(this.store, o)) return false
-    if (!o.team) return true
     const t = team(this.store, o.id)
     if (t.started) return true
     if (!t.deadline) {
@@ -238,7 +234,6 @@ export class Coordinator {
   }
 
   private async monitor(o: Objective) {
-    if (!o.team && this.store.now() - o.updated < this.config.idleSeconds * 1000 && !o.nudge) return
     const [worker, reviewer] = await Promise.all([
       this.sessions.status(o.worker),
       this.sessions.status(o.reviewer),
@@ -246,70 +241,33 @@ export class Coordinator {
     const current = this.store.get(o.id)
     if (current?.phase !== "working" || current.round !== o.round || current.intervention) return
     o = current
-    if (o.team) {
-      const updated = Math.max(worker.updated, reviewer.updated)
-      const waiting = worker.waiting || reviewer.waiting
-      const active = worker.running || reviewer.running
-      if (updated !== o.activity || (active && !waiting) || (o.alert === "permission" && !waiting)) {
-        o.activity = updated
-        o.alert = undefined
-        o.nudge = undefined
-        this.store.save(o)
-      }
-      if (o.alert === "idle" && waiting) o.alert = undefined
-      if (o.alert || !attached(this.store, o)) return
-      const idle = this.store.now() - Math.max(updated, o.updated) >= this.config.idleSeconds * 1000
-      if (waiting || (!active && idle)) {
-        const listener = team(this.store, o.id).listener
-        o.nudge ??= token("msg_")
-        this.store.save(o)
-        o.alert = waiting ? "permission" : "idle"
-        const text = waiting ? "Permission or form waiting" : "Persistent inactivity; check pending questions"
-        await this.sessions.send(listener, o.nudge,
-          `[Workflow team #${o.id}; no owner authority] ${text}. Inspect ${o.worker} and ${o.reviewer}.`, true, "queue")
-        const live = this.store.get(o.id)
-        if (live?.round === o.round && live.phase === "working") {
-          live.nudge = undefined
-          live.alert = o.alert
-          this.store.save(live)
-        }
-        return
-      }
-      // A direct question may have been delivered already, leaving both inboxes
-      // empty. Let the orchestrator check its conversation before nudging.
-      return
-    }
-    if (o.outageSince) {
-      o.outageSince = o.failure = o.retryAt = undefined
+    const updated = Math.max(worker.updated, reviewer.updated)
+    const waiting = worker.waiting || reviewer.waiting
+    const active = worker.running || reviewer.running
+    if (updated !== o.activity || (active && !waiting) || (o.alert === "permission" && !waiting)) {
+      o.activity = updated
+      o.alert = undefined
+      o.nudge = undefined
       this.store.save(o)
     }
-    if (worker.waiting || reviewer.waiting) {
-      attention(o, "A session needs permission or an answer. Inspect both sessions before retrying.")
-      this.save(o)
-      return
+    if (o.alert === "idle" && waiting) o.alert = undefined
+    if (o.alert || !attached(this.store, o)) return
+    const idle = this.store.now() - Math.max(updated, o.updated) >= this.config.idleSeconds * 1000
+    if (waiting || (!active && idle)) {
+      const listener = team(this.store, o.id).listener
+      o.nudge ??= token("msg_")
+      this.store.save(o)
+      o.alert = waiting ? "permission" : "idle"
+      const text = waiting ? "Permission or form waiting" : "Persistent inactivity; check pending questions"
+      await this.sessions.send(listener, o.nudge,
+        `[Workflow team #${o.id}; no owner authority] ${text}. Inspect ${o.worker} and ${o.reviewer}.`, true, "queue")
+      const live = this.store.get(o.id)
+      if (live?.round === o.round && live.phase === "working") {
+        live.nudge = undefined
+        live.alert = o.alert
+        this.store.save(live)
+      }
     }
-    if (worker.running || reviewer.running) return
-    const last = Math.max(worker.updated, reviewer.updated, o.updated)
-    if (!o.nudge && this.store.now() - last < this.config.idleSeconds * 1000) return
-    if (o.nudges >= 2 && !o.nudge) {
-      attention(
-        o,
-        "Both sessions are idle after recovery attempts. Inspect the last messages before proceeding.",
-        undefined,
-        true,
-      )
-      this.save(o)
-      return
-    }
-    o.nudge ??= token("msg_")
-    this.store.save(o)
-    if (this.paused()) return
-    await this.sessions.send(o.worker, o.nudge, instructions("recovery"), true)
-    const after = this.store.get(o.id)
-    if (after?.phase !== "working" || after.round !== o.round || after.intervention) return
-    o.nudge = undefined
-    o.nudges++
-    this.save(o)
   }
 
   private reconcile(o: Objective, base: string, reason: string) {
@@ -335,8 +293,7 @@ export class Coordinator {
     }
     const authorized = () => current() && !this.paused() && !this.store.hold() && attached(this.store, o)
     const a = o.assessment!
-    if (o.team && (o.verdict?.round !== o.round || o.verdict.base !== a.base || o.verdict.commit !== a.commit))
-      throw new Error("Missing independent approval")
+    requireVerdict(o, a.base, a.commit)
     const tip = await project.primary()
     if (!current()) return
     if (tip !== a.base) return this.reconcile(o, tip, "The primary branch advanced.")
@@ -388,17 +345,18 @@ export class Coordinator {
     const project = this.git(o.repository)
     const a = o.assessment!
     const commit = a.commit!
+    requireVerdict(o, a.base, commit)
     this.landing.add(o.repository)
     try {
       const tip = await project.primary()
-      if (o.team && tip !== a.base && tip !== commit)
+      if (tip !== a.base && tip !== commit)
         return this.reconcile(o, tip, "Primary changed after landing intent.")
       if (tip === a.base && (this.store.hold() || !attached(this.store, o))) {
         o.phase = "assess"
         return this.save(o)
       }
       if (this.paused()) return
-      if (!o.team || tip !== commit) await project.land(o.name, a.base, commit)
+      if (tip !== commit) await project.land(o.name, a.base, commit)
       this.store.db.transaction(() =>
         this.store.close(o, `Integrated ${commit}. ${a.account}`, commit),
       )()
@@ -447,7 +405,7 @@ export class Coordinator {
           ).get(id)
           if (pending) {
             for (const session of JSON.parse(pending.retire))
-              await this.sessions.retire!(session, join(dirname(repository), row.name), id)
+              await this.sessions.retire(session, join(dirname(repository), row.name), id)
             this.store.db.run("UPDATE teams SET retire=NULL WHERE id=?", [id])
           }
           await this.git(repository).cleanup(row.name, row.commit_id)

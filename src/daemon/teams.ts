@@ -14,7 +14,7 @@ export async function admit(engine: Coordinator, c: Command, ask?: Parameters<ty
     throw new Error("Expected exact repository folder name")
   const repository = join(root, "repositories", target, "main")
   const contract = requireText(args.contract, "objective")
-  headingOf(contract)
+  const title = headingOf(contract)
   const invocation = requireText(args.invocation, "invocation")
   const fingerprint = digest(JSON.stringify([target, contract, args.force]))
   const replay = () => {
@@ -49,10 +49,7 @@ export async function admit(engine: Coordinator, c: Command, ask?: Parameters<ty
       store.db.run("INSERT INTO rejections VALUES (?,?,?,?)", [session, invocation, fingerprint, JSON.stringify(concerns)])
       return { concerns }
     }
-    const { id } = create(store, c, config, repository)
-    const o = store.get(id)!
-    o.team = true
-    store.save(o)
+    const id = create(store, config, repository, session, title, contract)
     store.db.run(`INSERT INTO teams(id,caller,invocation,fingerprint,waiter,listener,notice)
       VALUES (?,?,?,?,?,?,?)`, [id, session, invocation, fingerprint, args.waiter, session, token("msg_")])
     reserve(store, id, repository, contract)

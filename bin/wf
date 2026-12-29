@@ -3,6 +3,20 @@ set -eu
 root=$(cd -P -- "$(dirname -- "$0")/.." && pwd)
 key=$(printf %s "$root" | sha256sum)
 current=${XDG_STATE_HOME:-$HOME/.local/state}/workflow/${key:0:20}/current
+# A pinned 533a130 CLI can still send retired requests if validation fails.
+# Refuse those before contact, including during a staged upgrade.
+case ${1-} in
+    delegate|receive)
+        echo 'Retired command. Use tools.team.delegate in OpenCode; inspect with list or show.' >&2
+        exit 1 ;;
+    show)
+        for arg in "$@"; do
+            if [[ $arg == --follow || $arg == --follow=* ]]; then
+                echo 'Unknown option --follow' >&2
+                exit 1
+            fi
+        done ;;
+esac
 if [[ -f "$current/src/cli.ts" ]]; then
     exec bun "$current/src/cli.ts" "$@"
 fi

@@ -34,7 +34,7 @@ workspace root: ignored files include all projects.
 ## Get started
 
 If you already had an `opencode.json`, [enable the plugin](../config/README.md#opencode).
-Start OpenCode in the workspace root and ask the orchestrator to submit or follow work.
+Start OpenCode in the workspace root and ask the orchestrator to inspect or delegate work.
 Discuss the outcome and authorize work when ready. Use [one background team call](../objectives/README.md#one-background-team-call) for reviewed local delivery. Follow progress with
 `./bin/wf list` or open `objectives/` in your editor. Use `./bin/wf stop`
 to pause coordination and `./bin/wf start` to resume.

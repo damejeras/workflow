@@ -4,7 +4,8 @@ set -euo pipefail
 if [[ ${1-} == --help || ${1-} == -h ]]; then
     echo 'Usage: ./bin/setup
 Register template distribution for new worktrees under repositories/<folder>/.
-Create local skills and objective directories. See config/README.md for upgrades.'
+Create local skills and objective directories. Enable ./src/opencode in opencode.json
+for tools.team.delegate. See config/README.md for upgrades.'
     exit 0
 fi
 if (( $# )); then echo 'See ./bin/setup --help' >&2; exit 1; fi
@@ -70,3 +71,4 @@ for project in "${projects[@]}"; do
 done
 mkdir -p objectives/{queued,active,blocked} config/skills
 echo 'Workflow installed for all project checkouts.'
+echo 'Ensure opencode.json enables ./src/opencode. Start work with tools.team.delegate in a background Code Mode script.'

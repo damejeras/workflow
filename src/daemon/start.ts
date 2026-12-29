@@ -57,7 +57,7 @@ function serve() {
           return Response.json({ result: { ...await service.handle(command), update: updates.status() } })
         if (stopping || stopped())
           return Response.json({ error: "Workflow draining" }, { status: 503 })
-        const job = service.handle(command, req.signal)
+        const job = service.handle(command)
         jobs.add(job)
         try {
           const result = await job
@@ -113,7 +113,6 @@ function serve() {
   async function stop(next?: string) {
     if (stopping) return
     stopping = true
-    service.inbox.stop()
     clearInterval(interval)
     clearInterval(watch)
     await Promise.allSettled([...jobs, checking])

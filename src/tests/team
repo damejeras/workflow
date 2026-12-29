@@ -114,8 +114,8 @@ echo "$worker" >/mnt/worker
 grep -q 'Workflow team #1' /mnt/requests
 echo "Provider received workflow notice before completion"
 old=$(./bin/wf status --json | jq .pid)
-echo >>src/agents/recovery.md
-git add src/agents/recovery.md
+echo >>src/agents/worker.md
+git add src/agents/worker.md
 git -c user.name=test -c user.email=test@example.org commit -qm handover
 until ./bin/wf status --json | jq -e --argjson old "$old" '.pid != $old and .update.running == .update.available' >/dev/null; do
   (( SECONDS < deadline )) || exit 1

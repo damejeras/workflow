@@ -1,10 +1,9 @@
-import type { Batch } from "./daemon/inbox"
 import type { overview } from "./daemon/context"
 import type { Updates } from "./daemon/updates"
 import type { describe } from "./request"
 
 type Overview = ReturnType<typeof overview>
-type Detail = ReturnType<typeof describe> & { following?: boolean }
+type Detail = ReturnType<typeof describe>
 type Summary = Overview["objectives"][number]
 type Notices = { hold?: Overview["hold"]; viewError?: string }
 type Status = Notices & {
@@ -67,10 +66,8 @@ function list(result: Overview & Notices) {
 
 function show(o: Detail) {
   const rows = objective(o)
-  if (o.following) rows.push(`Following #${o.id}`)
   rows.push(`Name: ${o.name}`, `Worker: ${o.worker}`, `Reviewer: ${o.reviewer}`)
   if (o.base) rows.push(`Base: ${o.base}`)
-  if (o.dependsOn.length && o.state !== "queued") rows.push(`Depends on: ${o.dependsOn.join(", ")}`)
   if (o.lastDecision) rows.push(`Last decision: ${o.lastDecision}`)
   const a = o.assessment
   if (a) {
@@ -95,7 +92,6 @@ type Receipt = {
 
 function receipt(action: string, r: Receipt) {
   switch (action) {
-    case "delegate": return `Queued #${r.id}: ${r.name} (${r.repository}) · following`
     case "respond": return `Resolved question for #${r.id} · revision ${r.revision}`
     case "revise": return `Revised #${r.id} · revision ${r.revision}`
     case "withdraw": return `Withdrawing #${r.id} · revision ${r.revision}`
@@ -108,17 +104,8 @@ function receipt(action: string, r: Receipt) {
   }
 }
 
-export function print(action: string, result: Status | Overview | Detail | Receipt | Batch, json: boolean) {
+export function print(action: string, result: Status | Overview | Detail | Receipt, json: boolean) {
   if (json) return console.log(JSON.stringify(result))
-  if ("updates" in result) {
-    const rows = result.updates.flatMap(u => {
-      if (u.kind !== "blocked") return [`#${u.objective} ${u.kind}: ${u.summary}`]
-      const text = [`#${u.objective} ${u.title}`, `  ${u.ref} · Question: ${u.question}`]
-      if (u.recommendation) text.push(`  Recommendation: ${u.recommendation}`)
-      return text
-    })
-    return console.log(rows.length ? lines(rows) : "No outstanding followed objectives.")
-  }
   if ("workspace" in result) return console.log(status(result))
   if ("objectives" in result) return console.log(list(result))
   if ("contract" in result) return console.log(show(result))

@@ -26,7 +26,6 @@ export function describe(o: Objective, store: Store) {
     worker: o.worker,
     reviewer: o.reviewer,
     base: o.base,
-    dependsOn: o.dependsOn,
     intervention: o.intervention,
     lastDecision: o.lastDecision,
     assessment: o.assessment,

@@ -3,15 +3,6 @@ CREATE TABLE IF NOT EXISTS objectives (
   body TEXT NOT NULL CHECK (json_valid(body) AND json_extract(body, '$.phase') IS NOT NULL
     AND json_type(body, '$.repository') IS 'text')
 );
-CREATE TABLE IF NOT EXISTS orchestrators (
-  session TEXT PRIMARY KEY,
-  registered_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-CREATE TABLE IF NOT EXISTS subscriptions (
-  session TEXT REFERENCES orchestrators,
-  objective INTEGER REFERENCES objectives ON DELETE CASCADE,
-  PRIMARY KEY (session, objective)
-);
 CREATE TABLE IF NOT EXISTS receipts (
   caller TEXT NOT NULL,
   request TEXT NOT NULL,
