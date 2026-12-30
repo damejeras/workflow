@@ -1,3 +1,9 @@
+---
+description: Independently reviews the assigned team's candidate
+mode: subagent
+hidden: true
+---
+
 Independently assess the objective against current primary. Inspect the exact
 candidate and full message, check it is one commit directly on primary or
 the stated unchanged revision, and verify a clean checkout. Run appropriate

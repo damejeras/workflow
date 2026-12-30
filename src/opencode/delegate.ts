@@ -53,7 +53,7 @@ function permissions(role: Assignment["role"]) {
 export function verify(s: Session, a: Assignment, model: Model, directory = a.worktree) {
   if (!s || s.id !== a[a.role] || s.parentID !== (a.role === "worker" ? a.origin : a.worker) ||
       s.fork || s.revert || s.time.archived != null || s.location.directory !== directory ||
-      s.agent !== "build" || !Bun.deepEquals(s.permissions, permissions(a.role)) || !sameModel(s.model, model) ||
+      s.agent !== a.role || !Bun.deepEquals(s.permissions, permissions(a.role)) || !sameModel(s.model, model) ||
       !Bun.deepEquals(s.metadata?.team, a))
     throw new Error(`Unexpected session ${a[a.role]}`)
 }
@@ -63,10 +63,9 @@ export function sameModel(actual: Model | undefined, expected: Model) {
     (actual.variant ?? "default") === (expected.variant ?? "default")
 }
 
-export async function assignment(a: Assignment, objective: string) {
-  const guidance = await Bun.file(join(import.meta.dir, "../agents/worker.md")).text()
+export function assignment(a: Assignment, objective: string) {
   const main = join(a.workspace, "repositories", a.repository, "main")
-  const text = `${guidance}\nTeam ${a.team}. Worker: ${a.worker}. Reviewer: ${a.reviewer}. Orchestrator: ${a.origin}.\nPrimary: ${main} at ${a.base}. Branch: ${a.branch}. Worktree: ${a.worktree}.\n\nObjective:\n${objective}`
+  const text = `Worker assignment: Team ${a.team}. Worker: ${a.worker}. Reviewer: ${a.reviewer}. Orchestrator: ${a.origin}.\nPrimary: ${main} at ${a.base}. Branch: ${a.branch}. Worktree: ${a.worktree}.\n\nObjective:\n${objective}`
   return { sessionID: a.worker, id: "msg_" + digest(a.worker + ":assignment"), text }
 }
 
@@ -171,7 +170,7 @@ export function delegation(root: string, session: Sessions, catalog: Catalog,
     if (!previous) record.save(a)
     const selected = await models(catalog, worktree, config, signal)
     const r: Assignment = { ...a, role: "reviewer" }
-    const prompt = await assignment(a, objective)
+    const prompt = assignment(a, objective)
     const unmoved = worker?.location.directory === root
     if (worker) verify(worker, a, selected.worker, unmoved ? root : worktree)
     if (reviewer) verify(reviewer, r, selected.reviewer)
@@ -199,7 +198,7 @@ export function delegation(root: string, session: Sessions, catalog: Catalog,
       signal.throwIfAborted()
       const role = member.role
       const s = await session.create({
-        id: member[role], parentID, title: `${repository} ${role}`, agent: "build",
+        id: member[role], parentID, title: `${repository} ${role}`, agent: role,
         model: selected[role], permissions: permissions(role), metadata: { team: member },
       })
       verify(s, member, selected[role], directory)

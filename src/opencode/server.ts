@@ -12,6 +12,7 @@ type Context = {
 type PluginContext = {
   location: { directory: string }
   event: Events
+  agent: { transform(fn: (editor: { default(id: string): void }) => void): Promise<unknown> }
   tool: { transform(fn: (editor: {
     namespace(input: { name: string; description: string }): void
     add(tool: ReturnType<typeof delegation>["tool"] | ReturnType<typeof review>["feedback" | "hand"]): void
@@ -42,6 +43,8 @@ export default {
       }
       return
     }
+    // A configured default_agent would also apply inside nested projects.
+    await ctx.agent.transform(editor => editor.default("orchestrator"))
     const team = delegation(root, ctx.session, catalog)
     await ctx.tool.transform(editor => {
       editor.namespace({ name: "team", description: "Independent engineering pairs" })
@@ -51,8 +54,6 @@ export default {
       const { sessionID } = event
       if (!eligible(await ctx.session.get({ sessionID }), sessionID, root)) return
       team.observe(sessionID, event.messages)
-      const text = await Bun.file(import.meta.dir + "/orchestrator.md").text()
-      event.system.push({ type: "text", text })
     })
     const updates = forwarding(root, ctx.session)
     const stop = new AbortController()

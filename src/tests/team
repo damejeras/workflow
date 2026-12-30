@@ -5,9 +5,10 @@ set -euo pipefail
 # from OpenCode discovery, and make only the local provider reachable.
 tmp=$(mktemp -d ./.context-XXXXXXXX)
 trap 'rm -rf -- "$tmp"' EXIT
-mkdir -p "$tmp/ws/.opencode/plugins/workflow"
+mkdir -p "$tmp/ws/.opencode/"{plugins/workflow,agents}
 cp .opencode/plugins/workflow/index.ts "$tmp/ws/.opencode/plugins/workflow/"
-cp -R src "$tmp/ws/"
+cp .opencode/agents/{orchestrator,worker,reviewer}.md "$tmp/ws/.opencode/agents/"
+cp -R AGENTS.md src "$tmp/ws/"
 unshare -Urmn --pid --fork --kill-child --mount-proc bash -ec '
   ip link set lo up
   mount --bind "$1" /mnt
@@ -16,7 +17,12 @@ unshare -Urmn --pid --fork --kill-child --mount-proc bash -ec '
 ' bash "$tmp" "${DELAY:-}" <<'CHECK'
 cd ws
 git init -q
-git add .opencode src
+# Mark the fixture files so that tests don't depend on the wording of guidance.
+echo WORKSPACE_RULES >> AGENTS.md
+echo ORCHESTRATOR_RULES >> .opencode/agents/orchestrator.md
+echo WORKER_RULES >> .opencode/agents/worker.md
+echo REVIEWER_RULES >> .opencode/agents/reviewer.md
+git add AGENTS.md .opencode src
 git -c user.name=test -c user.email=test@example.org commit -qm runtime
 add_project() {
   git init -qb main repositories/shop/main
@@ -88,7 +94,7 @@ return await tools.team.delegate({repository:"shop",objective:"# Probe\\nVerify 
     code = `// @options: {"background": true}
 return await tools.team.delegate({repository:"shop",objective:"# Probe\\nVerify base."})`
   }
-  if (request.tools?.length && input.includes("WORKER_FINAL") && !input.includes("You own delivery") && !parallel) {
+  if (request.tools?.length && input.includes("WORKER_FINAL") && !input.includes("WORKER_RULES") && !parallel) {
     parallel = true
     code = `// @options: {"background": true}
 return await tools.team.delegate({repository:"shop",objective:"UNAUTHORIZED",force:true})`
@@ -115,7 +121,7 @@ for(const [sessionID,text] of [["${reviewer}","OVERSIGHT"],["${worker}","Include
 return "INSPECTED_"+"BOTH"`
   }
   let output = "OK"
-  if (request.tools?.length && input.includes("You own delivery") && request.model === "gpt-5.4") {
+  if (request.tools?.length && input.includes("WORKER_RULES") && request.model === "gpt-5.4") {
     if (round === 0) {
       round++
       code = `try {
@@ -263,11 +269,14 @@ await_messages() {
   done
 }
 grep -q EMPTY_WORKSPACE_READY /mnt/requests
-grep -q "# Orchestration" /mnt/requests
+jq -se 'all(.[]; (.input | tostring) |
+  contains("WORKSPACE_RULES") and contains("ORCHESTRATOR_RULES") and
+  (contains("WORKER_RULES") or contains("REVIEWER_RULES") | not))' /mnt/requests
 echo "Verified automatic discovery before project creation"
 add_project
 api session.prompt --param sessionID="$root" --data '{"text":"DELEGATE_NOW","delivery":"queue"}' >/dev/null
 await_messages "$root" 'any(.data[];.metadata.teamIntroduction)'
+jq -e 'all(.data[]|select(.type=="assistant"); .agent=="orchestrator")' "/mnt/$root"
 api get /api/session >/mnt/sessions
 worker=$(jq -er '.data[]|select(.metadata.team.role=="worker")|.id' /mnt/sessions)
 reviewer=$(jq -er '.data[]|select(.metadata.team.role=="reviewer")|.id' /mnt/sessions)
@@ -276,7 +285,7 @@ check_sessions() {
   api get /api/session | jq -e --arg tree "$tree" --arg root "$root" --arg w "$worker" '
     (.data|length)==3 and
     all(.data[]|select(.id!=$root); .location.directory==$tree and .permissions==[{action:"edit",effect:"deny",resource:(if .id==$w then "*.git" else "*" end)}] and
-      .metadata.team.origin==$root and
+      .agent==.metadata.team.role and .metadata.team.origin==$root and
       (if .id==$w then .parentID==$root and .model.id=="gpt-5.4"
        else .parentID==$w and .model.id=="claude-test" end))'
 }
@@ -350,15 +359,17 @@ fi
 jq -se --arg w "$worker" --arg r "$reviewer" --arg tree "$tree" '
   map(.input[-1].content[0].text // "") |
   (map(contains($w) and contains($r) and contains($tree)) | index(true)) as $intro |
-  $intro!=null and $intro<(map(contains("You own delivery"))|index(true))' /mnt/requests
-jq -se 'map(select(.input[-1].content[0].text // "" | startswith("You own delivery") or startswith("Independent review request:"))) |
-  length >= 3 and all(.[]; (tostring | contains("LOCAL_ENGINEERING")) and (tostring | contains("# Orchestration") | not))' /mnt/requests
+  (map(startswith("Worker assignment: ")) | index(true)) as $assignment |
+  $intro!=null and $assignment!=null and $intro<$assignment' /mnt/requests
+jq -se 'map(select(.input[-1].content[0].text // "" | startswith("Worker assignment: ") or startswith("Independent review request:"))) |
+  length >= 3 and all(.[]; (.input|tostring) | contains("LOCAL_ENGINEERING") and contains("WORKSPACE_RULES"))' /mnt/requests
 jq -se 'map(select(.input|tostring|contains("Team role: "))) |
   length>=4 and all(.[]; ([.input[]|select(.role=="developer")]|tostring|contains("raise_hand")|not) and ([.tools[].name] | contains(["feedback","raise_hand"]) and (contains(["team_review"])|not)))' /mnt/requests
 test -z "$(git -C "$tree" status --porcelain)"
 echo "Verified introduction, models, parent chain, two reviews and one worker result"
 await_messages "$root" '.data[-1].type=="idle" and any(.data[];(.text//"")|test("unmixed owner turn|direct owner turn"))'
 echo USER_EDIT > "$tree/AGENTS.md"
+echo REVISED_WORKER >> .opencode/agents/worker.md
 api session.prompt --param sessionID="$root" --data '{"text":"EXPLICIT_RETRY","delivery":"queue"}' >/dev/null
 await_messages "$root" '[.data[]|select(.metadata.source=="codemode" and .metadata.state=="completed")]|length==2'
 echo "Notification delegation rejected; explicit retry matched original team"
@@ -373,7 +384,10 @@ api session.prompt --param sessionID="$worker" --data '{"text":"AFTER_RESTART","
 await_messages "$root" '[.data[]|select(.metadata.source=="subagent")]|length==2'
 read_messages "$reviewer"
 read_messages "$worker"
-jq -e '[.data[]|select(.type=="user" and (.text|startswith("You own delivery")))]|length==1' "/mnt/$worker"
+jq -e '[.data[]|select(.type=="user" and (.text|startswith("Worker assignment: ")))] |
+  length==1 and (.[0].text|contains("WORKER_RULES")|not)' "/mnt/$worker"
+jq -se 'any(.[]; .input[-1].content[0].text=="AFTER_RESTART" and
+  (.input|tostring|contains("REVISED_WORKER")))' /mnt/requests
 jq -e '[.data[]|select(.type=="user" and (.text|startswith("Independent review request:")))]|length==2' "/mnt/$reviewer"
 check_sessions
 base=$(cat /mnt/base)
@@ -382,7 +396,7 @@ cmp /mnt/original-config "$main/.git/config"
 test ! -e config/skills
 jq -e '.plugins==["./src/opencode"]' opencode.json
 jq -se 'any(.[]; (.input[-1].content[0].text=="Resume workspace") and
-  ([tostring | scan("# Orchestration")] | length)==1)' /mnt/requests
+  ([tostring | scan("ORCHESTRATOR_RULES")] | length)==1)' /mnt/requests
 test -z "$(git -C "$main" config --get-regexp '^hook\.')"
 test "$(git -C "$main" worktree list --porcelain | grep -c '^worktree ')" = 2
 test "$(git -C "$main" for-each-ref --format='%(refname)' | wc -l)" = 2
@@ -393,7 +407,7 @@ test -z "$(git -C "$main" status --porcelain)"
 grep -qx USER_EDIT "$tree/AGENTS.md"
 grep -qx tracked "$main/AGENTS.md"
 echo "Verified ordered replies, restart, sessions, refs, preserved edits and untouched primary and Git config"
-# Exercise both context hooks across actual manual compactions.
+# Exercise native role prompts and dynamic context across actual manual compactions.
 for child in "$worker" "$reviewer"; do
   api session.compact --param sessionID="$child" --data '{}' >/dev/null
   await_messages "$child" 'any(.data[];.type=="compaction") and .data[-1].type=="idle"'
@@ -403,7 +417,15 @@ for child in "$worker" "$reviewer"; do
 done
 jq -se '[.[]|select(.input|tostring|contains("POST_COMPACT") and contains("SCRIPTED_SUMMARY"))|.input[]|select(.role=="developer")|tostring|
   select(contains("Verify base."))|capture("Team role: (?<role>worker|reviewer)").role]|unique==["reviewer","worker"]' /mnt/requests
-echo "Verified both post-compaction role and objective contexts"
+jq -se 'map([.input[]|select(.role=="developer")]|tostring) |
+  def once($s): [scan($s)] | length == 1;
+  def role($name; $prompt; $other):
+    map(select(contains("Team role: " + $name))) |
+    length >= 3 and all(.[];
+      once($prompt) and (contains($other) or contains("ORCHESTRATOR_RULES") | not));
+  role("worker"; "WORKER_RULES"; "REVIEWER_RULES") and
+  role("reviewer"; "REVIEWER_RULES"; "WORKER_RULES")' /mnt/requests
+echo "Verified isolated role prompts and objectives through restart and compaction"
 # A reviewer blocker leaves the worker responsible. Both can escalate dirty.
 mv "$tree/AGENTS.md" /mnt/saved-edit
 git -C "$tree" restore AGENTS.md
@@ -467,4 +489,10 @@ while read -r id; do
   jq -e --arg id "$id" '[.data[]|select(.text//""|contains($id))]|length==1 and .[0].metadata.teamUpdate==$id' "/mnt/$root"
 done </mnt/pending
 echo "Verified one notification for each child permission and form"
+# Ordinary project sessions inherit shared rules but keep their own default agent.
+(cd "$main" && timeout 50 opencode run --auto -m openai/gpt-5.4 --format json PROJECT_PROBE </dev/null >/mnt/project)
+jq -se 'any(.[]; .input[-1].content[0].text=="PROJECT_PROBE" and
+  (.input|tostring|contains("WORKSPACE_RULES") and
+    (test("ORCHESTRATOR_RULES|WORKER_RULES|REVIEWER_RULES")|not)))' /mnt/requests
+echo "Verified native project default outside the workflow root"
 CHECK

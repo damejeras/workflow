@@ -1,7 +1,7 @@
 # Commissioning a pair
 
-Only with explicit owner direction, from an independent workspace root,
-run a background Code Mode script:
+Only with explicit owner direction, use the `orchestrator` agent in an
+independent workspace root session to run a background Code Mode script:
 
 ```js
 // @options: {"background": true}
@@ -20,8 +20,9 @@ The introduction exposes both session IDs, worktree and branch to the root
 before work starts. Give them to the owner. The call returns
 `{team, worker, reviewer, branch, worktree}`. OpenCode creates a worker child
 of the original root, moves it into the validated checkout and creates its
-reviewer child there. Both use `build` with explicit session rules in addition to agent and
-project defaults. Parent overrides are not inherited. Direct edits to
+reviewer child there. The sessions use the native `worker` and `reviewer`
+agents with explicit session rules in addition to agent and project defaults.
+Parent overrides are not inherited. Direct edits to
 `*.git` (including the worktree link) are denied for the worker and all
 direct edits are denied for the reviewer. The reviewer can still write via
 the shell; use trusted reviewers and check Git before and after each round.
@@ -30,9 +31,11 @@ review those changes.
 
 ## Review and oversight
 
-The [worker](../src/agents/worker.md) and [reviewer](../src/agents/reviewer.md)
-share two direct tools. Their role and objective are supplied in model context
-even after compaction. A typical exchange:
+The [worker](../.opencode/agents/worker.md) and [reviewer](../.opencode/agents/reviewer.md)
+share two direct tools. OpenCode supplies the selected agent's instructions.
+The plugin adds the role ID, primary path and verified objective on each
+request, including after compaction. The assignment receipt contains team
+and objective data, so editing agent guidance leaves it valid. A typical exchange:
 
 ```json
 {"kind":"request","details":[{"body":"Storefront tests passed; screenshots simulated."}]}

@@ -86,6 +86,8 @@ export const pending = async (id: string, path = "inbox"): Promise<Message[]> =>
 export function authorize(messages: Message[], messageID: string, inbox: Message[]) {
   const index = messages.findIndex(m => m.id === messageID && m.type === "assistant")
   if (index < 0 || inbox.length) throw new Error("Cannot establish a direct owner turn")
+  // The session's selected agent can change while a background call is queued.
+  if (messages[index].agent !== "orchestrator") throw new Error("Only the orchestrator can delegate")
   const start = messages.slice(0, index).findLastIndex(m => m.type === "idle") + 1
   // A background script may run after idle. Never move the authority
   // boundary forward to a more recent user prompt or past a queued notice.

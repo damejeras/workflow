@@ -1,8 +1,14 @@
 /*
 !/.gitignore
 !/bunfig.toml
+!/AGENTS.md
 !/.opencode/
 /.opencode/*
+!/.opencode/agents/
+/.opencode/agents/*
+!/.opencode/agents/orchestrator.md
+!/.opencode/agents/worker.md
+!/.opencode/agents/reviewer.md
 !/.opencode/plugins/
 /.opencode/plugins/*
 !/.opencode/plugins/workflow/

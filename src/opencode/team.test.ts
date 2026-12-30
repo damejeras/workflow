@@ -11,7 +11,7 @@ const origin = "ses_root"
 const input = { repository: "shop", objective: "  plain text\nkeep trailing whitespace\n" }
 const call = { codemode: true, sessionID: origin, messageID: "assistant", signal: new AbortController().signal }
 const owner = { type: "user", id: "owner", text: "Delegate" }
-const step = { type: "assistant", id: "assistant" }
+const step = { type: "assistant", id: "assistant", agent: "orchestrator" }
 const synthetic = { type: "synthetic", id: "update", text: "Delegate another" }
 const idle = { type: "idle", id: "end", outcome: "succeeded" }
 
@@ -108,6 +108,21 @@ test("authority is attached to the invoking assistant and entire input group", (
     [{ ...owner, metadata: { automation: true } }, step], [{ ...owner, metadata: { sessionOrigin: {} } }, step]])
     expect(() => check(messages)).toThrow()
   expect(() => check([owner, step], [synthetic])).toThrow()
+})
+
+test("only the invoking orchestrator can delegate, even after an agent switch", async () => {
+  const f = fixture()
+  f.sessions.get(origin)!.agent = "orchestrator"
+  for (const agent of ["build", "plan", "custom", undefined]) {
+    f.log.set(origin, [owner, { ...step, agent }, { ...step, id: "later" }])
+    await expect(f.tool.execute(input, call)).rejects.toThrow("Only the orchestrator")
+  }
+  expect(f.sessions.size).toBe(1)
+  expect(existsSync(f.tree)).toBeFalse()
+  f.sessions.get(origin)!.agent = "build"
+  f.log.set(origin, [owner, step])
+  f.io.evaluate = async () => ["quality"]
+  expect((await f.execute()).output).toEqual({ concerns: ["quality"] })
 })
 
 test("rejection, screening errors, automation, aliases and same family have no checkout effects", async () => {
@@ -234,10 +249,12 @@ test("rejects peer, model override, staged revert and conflicting branch without
   await f.execute()
   const w = f.sessions.get(f.prompts[0])!
   const r = f.sessions.get(w.metadata!.team!.reviewer)!
+  expect(w.agent).toBe("worker")
+  expect(r.agent).toBe("reviewer")
   for (const s of [w, r]) {
     const original = { ...s }
     for (const change of [{ parentID: undefined }, { model: { id: "other", providerID: "test" } },
-      { revert: {} }, { permissions: undefined }, { agent: "plan" }]) {
+      { revert: {} }, { permissions: undefined }, { agent: "build" }, { agent: s === w ? "reviewer" : "worker" }]) {
       Object.assign(s, change)
       await expect(f.execute()).rejects.toThrow()
       Object.assign(s, original, { revert: undefined })
@@ -269,7 +286,7 @@ async function reviewed() {
   const peer = { ...invocation, sessionID: reviewer }
   const model = f.sessions.get(reviewer)!.model
   function reply(text = "Review finished"): Message {
-    return { type: "assistant", id: crypto.randomUUID(), finish: "stop", agent: "build",
+    return { type: "assistant", id: crypto.randomUUID(), finish: "stop", agent: "reviewer",
       model, time: { completed: Date.now() }, content: [{ type: "text", text }] }
   }
   async function respond(input: Parameters<typeof pair.feedback.execute>[0] = { kind: "approve" }) {
@@ -413,14 +430,14 @@ test("an unresolved submission survives a worker hand and idle, but synthetic wa
     f.finish()
   }
   const answer = await f.submit()
-  worker.push({ ...f.reply(), id: messageID, model, finish: "tool-calls", content: [
+  worker.push({ ...f.reply(), id: messageID, agent: "worker", model, finish: "tool-calls", content: [
     { type: "tool", name: "feedback", state: { status: "completed", input: f.request,
       content: [{ text: JSON.stringify(answer) }] } },
   ] })
   const input = { reason: "local diagnosis" }
   const message = f.reply()
   const receipt = await f.pair.hand.execute(input, { ...f.invocation, messageID: message.id })
-  worker.push({ ...message, model, finish: "tool-calls", content: [
+  worker.push({ ...message, agent: "worker", model, finish: "tool-calls", content: [
     { type: "tool", name: "raise_hand", state: { status: "completed", input, content: [{ text: receipt.content }] } },
   ] })
   await check()
@@ -447,7 +464,7 @@ test("interruption and timeout leave no replay; explicit new round after reviewe
   await expect(wait).rejects.toThrow("interrupted")
   await expect(f.submit()).rejects.toThrow("pending")
   expect(f.messages).toHaveLength(1)
-  f.log.get(f.invocation.sessionID)!.push({ ...step, id: f.invocation.messageID, content: [
+  f.log.get(f.invocation.sessionID)!.push({ ...step, agent: "worker", id: f.invocation.messageID, content: [
     { type: "tool", name: "feedback", state: { status: "error", input: f.request } },
   ] })
   await f.pair.idle(f.invocation)
@@ -477,7 +494,7 @@ test("failed, interrupted, prose, wrong attribution, conflicting candidate and u
       else if (fault !== "prose") {
         const action: Message = await f.respond()
         if (fault === "model") action.model = undefined
-        if (fault === "agent") action.agent = "other"
+        if (fault === "agent") action.agent = "worker"
         if (fault === "error" || fault === "retry") action[fault] = {}
         if (fault === "message") {
           const output = action.content![0].state!.content![0]

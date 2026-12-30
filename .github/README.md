@@ -38,6 +38,21 @@ Try “Delegate this to an engineering pair in shop: …” with the outcome, sc
 and how to verify it. Ask the orchestrator to check the worker's evidence or
 follow up in the same team. There is no automatic integration or cleanup.
 
+## Editing instructions
+
+Start with [AGENTS.md](../AGENTS.md) for shared workspace rules. OpenCode
+loads each role from a native agent definition:
+
+- [Orchestrator](../.opencode/agents/orchestrator.md): owner conversations and commissioning.
+- [Worker](../.opencode/agents/worker.md): implementation and review requests.
+- [Reviewer](../.opencode/agents/reviewer.md): independent checks and decisions.
+
+The plugin selects the orchestrator by default at the workspace root and
+assigns the other roles when creating a team. Keep project conventions in
+the project's own `AGENTS.md` or its [template](../templates/README.md).
+
+## Further reading
+
 - [Delegation, followups and recovery](../objectives/README.md)
 - [Project templates](../templates/README.md)
 - [Configuration, upgrade and isolated tests](../config/README.md)

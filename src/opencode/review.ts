@@ -32,9 +32,9 @@ function reviewPending(turn: Message[], inbox: Message[], a: Assignment) {
 
 // Only completed direct tool calls in the assigned session can speak for it.
 // Model context may have been compacted; always use the retained transcript.
-function calls(messages: Message[], model: Model) {
+function calls(messages: Message[], model: Model, role: Assignment["role"]) {
   return messages.flatMap(m => {
-    if (m.type !== "assistant" || m.agent !== "build" || !sameModel(m.model, model) ||
+    if (m.type !== "assistant" || m.agent !== role || !sameModel(m.model, model) ||
         m.error || m.retry || !m.time?.completed || m.finish !== "tool-calls") return []
     return (m.content ?? []).flatMap(p => {
       if (p.type !== "tool" || p.state?.status !== "completed" ||
@@ -53,7 +53,7 @@ function openRound(turn: Message[], a: Assignment, model: Model) {
   const start = turn.findLastIndex(m => submission(m, a))
   if (start < 0) return
   const sent = submission(turn[start], a)!
-  const actions = calls(turn.slice(start), model)
+  const actions = calls(turn.slice(start), model, "reviewer")
   if (actions.some(c => c.name === "feedback" && c.value.round === sent.round)) return
   return sent
 }
@@ -64,7 +64,7 @@ function priorDetails(messages: Message[], a: Assignment, model: Model) {
     const sent = submission(m, a)
     if (sent) for (const d of sent.details) ids.add(d.id)
   }
-  for (const c of calls(messages, model))
+  for (const c of calls(messages, model, "reviewer"))
     if (c.name === "feedback" && c.value.author === a.reviewer)
       for (const d of c.value.details) ids.add(d.id)
   return ids
@@ -103,9 +103,9 @@ function answer(messages: Message[], prompt: { id: string; text: string }, sent:
   const last = run.findLast(m => m.type === "assistant")
   const text = last?.content?.filter(p => p.type === "text").map(p => p.text).join("\n").trim()
   if (!text || last?.finish !== "stop" || last.error || last.retry ||
-      last.agent !== "build" || !sameModel(last.model, model)) throw Error("Missing successful reviewer reply")
+      last.agent !== "reviewer" || !sameModel(last.model, model)) throw Error("Missing successful reviewer reply")
   const completed = last.time!.completed!
-  const actions = calls(run, model)
+  const actions = calls(run, model, "reviewer")
   const hand = actions.findLast(c => c.name === "raise_hand" && c.value.round === sent.round &&
     c.value.sourceID === c.message.id && c.value.author === a.reviewer)
   if (hand) return { text, completed, response: { kind: "unapproved", round: sent.round } }
@@ -141,7 +141,7 @@ export function review(root: string, session: Sessions, catalog: Catalog,
     const worker = await io.history(a.worker)
     const source = worker.find(m => m.id === "msg_" + digest(a.worker + ":assignment"))
     const text = source?.text?.split("\n\nObjective:\n").slice(1).join("\n\nObjective:\n")
-    if (!text || digest(text) !== a.objectiveHash || !receipt(worker, await assignment(a, text)))
+    if (!text || digest(text) !== a.objectiveHash || !receipt(worker, assignment(a, text)))
       throw Error("Missing worker assignment")
     return text
   }
@@ -258,8 +258,7 @@ export function review(root: string, session: Sessions, catalog: Catalog,
     const found = await member(sessionID)
     if (!found) return
     const { a } = found
-    const guidance = await Bun.file(join(import.meta.dir, `../agents/${a.role}.md`)).text()
-    return `Team role: ${a.role}\n${guidance}\nPrimary: ${join(root, "repositories", a.repository, "main")}\nObjective:\n${await objective(a)}`
+    return `Team role: ${a.role}\nPrimary: ${join(root, "repositories", a.repository, "main")}\nObjective:\n${await objective(a)}`
   }
 
   async function idle({ sessionID }: { sessionID: string }) {
@@ -269,7 +268,7 @@ export function review(root: string, session: Sessions, catalog: Catalog,
     const messages = await io.history(sessionID)
     const turn = current(messages)
     const instruction = turn.findLastIndex(m => m.type === "user")
-    if (calls(turn.slice(instruction + 1), model).some(c => c.name === "raise_hand")) return
+    if (calls(turn.slice(instruction + 1), model, a.role).some(c => c.name === "raise_hand")) return
     if (a.role === "reviewer") {
       if (!openRound(turn, a, model)) return
     } else {
@@ -285,7 +284,7 @@ export function review(root: string, session: Sessions, catalog: Catalog,
       if (reviewPending(current(reviews), inbox, a)) return
       const sent = reviews.map(m => submission(m, a)).findLast(s => s && attempts.has(s.sourceID))
       if (!sent) return
-      const answer = calls(messages, model).findLast(c => c.name === "feedback" && c.message.id === sent.sourceID)
+      const answer = calls(messages, model, "worker").findLast(c => c.name === "feedback" && c.message.id === sent.sourceID)
       if (answer?.value.kind === "approve" && answer.value.round === sent.round && answer.value.author === a.reviewer) {
         // Later oversight of a completed assignment need not reopen review.
         if (!turn.includes(answer.message)) return

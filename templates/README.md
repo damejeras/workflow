@@ -3,7 +3,9 @@
 Put optional files such as `AGENTS.md` in `templates/<folder>/` for the
 corresponding `repositories/<folder>/main`. For example, only delegated worktrees
 of `repositories/shop/main` get `templates/shop/AGENTS.md`. There is no shared
-fallback. Keep project instructions out of shared ancestor directories.
+fallback. OpenCode can also load the workspace [AGENTS.md](../AGENTS.md)
+alongside a worktree's file. Keep project instructions out of shared
+ancestor directories.
 A top-level `README.md` in each template set is skipped; `docs/README.md`
 is copied. After Git and any project hooks finish, delegation validates the
 new team checkout and recursively copies regular files and dotfiles, **replacing even tracked files**.

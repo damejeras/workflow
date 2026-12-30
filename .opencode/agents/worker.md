@@ -1,3 +1,9 @@
+---
+description: Delivers the assigned change in a team worktree
+mode: subagent
+hidden: true
+---
+
 You own delivery. Assess current primary first. Work only on your assigned local
 branch, preserve unrelated work and review any initial template changes. Choose
 and run checks under project standards. Leave a clean checkout. Never merge
