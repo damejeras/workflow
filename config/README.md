@@ -2,6 +2,52 @@
 
 ## Upgrade
 
+### From bin/setup
+
+**Before updating**, pause delegations and Git checkout operations, finish
+active work, close workspace clients and back up the old revision, sessions,
+ignored files, templates, projects (including Git configs and worktrees) and
+local settings. Check for local files at `.opencode/plugins/workflow/` and
+`bunfig.toml`; reconcile any conflicts by hand. Keep backups outside discovery
+paths. The new version removes the hook executable and auto-loads the plugin.
+A remaining local `hook.workflow-templates.*` setting blocks creation of new
+teams; manual Git operations can still fail if the executable is missing.
+
+1. Inspect both root `opencode.json` and `opencode.jsonc`. Remove only the
+   old `"./src/opencode"` plugin entry (also check for `"./workflow/opencode"`
+   or a plugin object with that package). Preserve comments, other plugins
+   and settings. Resolve custom options or duplicate registrations with
+   their owner before proceeding. Keep valid JSON/JSONC.
+2. In Bash at the old workspace root, inspect **every** previously configured
+   project, including moved projects. For example:
+
+   ```bash
+   main=repositories/shop/main
+   expected=$(git rev-parse --sq-quote "$(pwd -P)/src/hooks/post-checkout")
+   printf 'Expected command: <%s>\n' "$expected"
+   git -C "$main" config --show-origin --get-regexp '^hook\.workflow-templates\.'
+   ```
+
+   No entries means nothing to remove. Proceed with these commands only for
+   exactly one local command matching the printed value (including the leading
+   space) and one local event `post-checkout`, with no other settings:
+
+   ```bash
+   git -C "$main" config --local --fixed-value --unset hook.workflow-templates.command "$expected" &&
+     git -C "$main" config --local --fixed-value --unset hook.workflow-templates.event post-checkout
+   ```
+
+   Repeat the inspection and check `git -C "$main" hook list post-checkout`.
+   Confirm the old registration is gone. Stop on errors, mismatches, custom
+   hooks or ambiguous origins; reconcile with the owner before updating.
+   Preserve unrelated hooks, `core.hooksPath` and Git settings.
+3. Update at the same path, run `bun test`, then open a fresh independent
+   workspace session and verify a single `tools.team.delegate` in Code Mode.
+   If rolling back, close clients and restore matching source and backed-up
+   settings together before resuming Git operations.
+
+### From the older bin/wf service
+
 There is no live migration. Do these steps **before replacing the old code**.
 
 1. Pause new submissions. With the old checkout and its usual environment,
@@ -17,9 +63,8 @@ There is no live migration. Do these steps **before replacing the old code**.
    and sidecars), old source revision, objectives, templates, local config,
    ignored projects and linked checkouts in your backup. Preserve OpenCode
    sessions. Never delete or reset legacy state to enable the upgrade.
-3. Install the committed update at the same workspace path. Run `./bin/test`
-   and `./bin/setup`. Reopen the workspace and check the plugin in a fresh
-   independent session. The new implementation ignores legacy records,
+3. Follow the plugin and hook inspection and update steps above. The new
+   implementation ignores legacy records,
    snapshots, intervals and integration hooks. Keep them for reference.
    To finish outstanding legacy work discovered later, pause new work,
    restore the matching old source and state and resume there. Never run
@@ -27,11 +72,8 @@ There is no live migration. Do these steps **before replacing the old code**.
 
 ## Settings
 
-Setup adds `./src/opencode` to root `opencode.jsonc` or `opencode.json`,
-creating the latter if neither exists. Keep one active entry and preserve
-unrelated configuration. Replace a legacy `./workflow/opencode` entry by
-hand first. Setup registers only the named `workflow-templates` post-checkout
-hook in project Git configuration. Keep optional skills in `config/skills`.
+OpenCode discovers the tracked plugin automatically. Only the workspace
+root enables orchestration. Local `config/skills` is optional.
 
 Override [defaults](../src/config.json) in ignored `config/workflow.json`:
 `worker` and `reviewer` are `provider/model` IDs optionally followed by
@@ -54,15 +96,16 @@ already allow actions outside this plugin.
 
 ## Tests
 
-Run `./bin/test` for isolated Git, setup, screening, retry, interruption and
-delivery tests. The Bun tests use doubles for OpenCode, including paginated
+Run `bun test` from the root for isolated Git, template, upgrade, screening,
+retry, interruption and delivery tests. The Bun tests use doubles for OpenCode, including paginated
 history, cold catalogs, races and error paths.
 
 Run `./src/tests/team` from the repository root for a disposable OpenCode
 2.6.7 loopback. It requires `jq`, `ip`, `unshare`, `mount`, `/mnt` and enabled
 user, PID, mount and network namespaces. The probe creates its own home,
 service and projects, uses a local scripted provider with two model IDs and
-stubs Jev responses. It checks Code Mode calls, prompts, peer discussion,
-ordered replies, notification authority, retry, service restart, refs and
-files. It doesn't test provider credentials, real model judgment or live
+stubs Jev responses. It checks discovery before adding a project, Code Mode
+calls, prompts, peer discussion, ordered replies, notification authority,
+retry, restart with the old plugin entry, refs, template edits and unchanged Git
+configuration. It doesn't test credentials, real model judgment or live
 upgrades. Both commands keep fixtures inside this checkout.

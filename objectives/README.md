@@ -47,7 +47,8 @@ An explicit retry from the same root with identical repository and objective
 (including whitespace) addresses the same pair across calls. It checks Git
 links, directory identities, branch, session metadata, models and assignment
 receipts before resuming missing dispatch. An interruption before the first
-session is recorded can leave an unverified checkout. A collision, moved
+session is recorded can leave an unverified checkout with missing or partial
+templates. Retry refuses to overwrite it. A collision, moved
 checkout, changed setup or inconsistent history can also prevent recovery.
 Inspect the original files and sessions with the owner. Never claim or erase
 a matching path based on its name. No background process repairs or removes

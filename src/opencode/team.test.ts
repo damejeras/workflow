@@ -1,8 +1,7 @@
 import { test, expect } from "bun:test"
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { digest } from "../objectives/evaluate"
-import { root } from "../settings"
 import { authorize, pages, teamKey, type Message, type Session, type Sessions } from "./client"
 import { delegation } from "./delegate"
 import { forwarding, replies } from "./forward"
@@ -16,9 +15,9 @@ const synthetic = { type: "synthetic", id: "update", text: "Delegate another" }
 const idle = { type: "idle", id: "end", outcome: "succeeded" }
 
 function fixture() {
-  const workspace = mkdtempSync(join(process.env.WF_TEST_TMP!, "workspace-"))
+  const workspace = mkdtempSync(join(process.env.TMPDIR!, "workspace-"))
   function run(...cmd: string[]) {
-    const proc = Bun.spawnSync(cmd, { cwd: workspace })
+    const proc = Bun.spawnSync(cmd, { cwd: workspace, env: { ...process.env } })
     if (proc.exitCode) throw new Error(proc.stderr.toString())
     return proc.stdout.toString().trim()
   }
@@ -29,12 +28,10 @@ function fixture() {
   git("add", "tracked")
   git("commit", "-qm", "base")
   const base = git("rev-parse", "HEAD")
-  for (const dir of ["src", "bin"]) cpSync(join(root, dir), join(workspace, dir), { recursive: true })
+  mkdirSync(join(workspace, "config"))
   mkdirSync(join(workspace, "templates/shop"), { recursive: true })
   writeFileSync(join(workspace, "templates/shop/tracked"), "template")
   writeFileSync(join(workspace, "templates/shop/extra"), "new")
-  writeFileSync(join(workspace, "opencode.json"), '{"plugins":["existing"],"model":"p/m"}')
-  run("bin/setup")
   const sessions = new Map<string, Session>()
   sessions.set(origin, { id: origin, time: {}, location: { directory: workspace } })
   const log = new Map<string, Message[]>([[origin, [owner, step]]])
@@ -125,14 +122,19 @@ test("rejection, screening errors, automation, aliases and same family have no c
 
 test("cold selection, forced concerns, concurrent calls, retry and template preservation", async () => {
   const f = fixture()
-  f.run("bin/setup")
-  expect(JSON.parse(readFileSync(join(f.workspace, "opencode.json"), "utf8"))).toEqual({
-    plugins: ["./src/opencode", "existing"], model: "p/m",
-  })
+  const config = join(f.main, ".git/config")
+  const original = readFileSync(config, "utf8")
+  const create = f.api.create
+  f.api.create = async a => {
+    expect(readFileSync(join(f.tree, "tracked"), "utf8")).toBe("template")
+    return create(a)
+  }
   f.io.evaluate = async () => ["quality"]
   const forced = { ...input, force: true }
   const [a, b] = await Promise.all([f.execute(forced), f.execute(forced, "other")])
   expect(a).toEqual(b)
+  expect(readFileSync(config, "utf8")).toBe(original)
+  expect(existsSync(join(f.workspace, "opencode.json"))).toBeFalse()
   expect(f.prompts).toHaveLength(2)
   expect(f.notices).toHaveLength(1)
   for (const id of f.prompts) {
@@ -211,19 +213,37 @@ test("retained history: multiple replies per idle, failures, permissions, restar
   expect(f.notices.length).toBe(9)
 })
 
-test("setup preserves legacy state, unrelated hooks, ignored config and projects", () => {
+test("manual upgrade preserves legacy state, unrelated hooks, ignored config and projects", async () => {
   const f = fixture()
   f.git("config", "core.hooksPath", "local-hooks")
+  f.git("config", "hook.local.command", "touch hook-ran")
+  f.git("config", "hook.local.event", "post-checkout")
+  const legacy = " '" + join(f.workspace, "src/hooks/post-checkout") + "'"
+  f.git("config", "hook.workflow-templates.command", legacy)
+  f.git("config", "hook.workflow-templates.event", "post-checkout")
   for (const file of ["objectives/active/old.md", "config/hooks.ts", "state/workflow.sqlite"]) {
     const path = join(f.workspace, file)
     mkdirSync(join(path, ".."), { recursive: true })
     writeFileSync(path, "preserve")
   }
-  writeFileSync(join(f.workspace, "opencode.json"), '{\n// keep this\n"model":"a/b"\n}')
-  f.run("bin/setup")
+  const file = join(f.workspace, "opencode.jsonc")
+  const source = '{\n// keep this\n"plugins":["./src/opencode","other"],"model":"a/b"\n}'
+  writeFileSync(file, source)
+  await expect(f.execute()).rejects.toThrow("config/README.md#upgrade")
+  expect(f.sessions.size).toBe(1)
+  expect(existsSync(f.tree)).toBeFalse()
+  expect(f.git("branch", "--list")).toBe("* main")
+  expect(readFileSync(file, "utf8")).toBe(source)
+  const updated = source.replace('"./src/opencode",', "")
+  writeFileSync(file, updated)
+  f.git("config", "--local", "--fixed-value", "--unset", "hook.workflow-templates.command", legacy)
+  f.git("config", "--local", "--fixed-value", "--unset", "hook.workflow-templates.event", "post-checkout")
+  await f.execute()
+  expect(existsSync(join(f.tree, "hook-ran"))).toBeTrue()
+  expect(f.git("config", "--local", "--list")).not.toContain("workflow-templates")
+  expect(readFileSync(file, "utf8")).toBe(updated)
   expect(f.git("config", "core.hooksPath")).toBe("local-hooks")
   expect(f.git("rev-parse", "HEAD")).toBe(f.base)
-  expect(readFileSync(join(f.workspace, "opencode.json"), "utf8")).toContain("// keep this")
   for (const file of ["objectives/active/old.md", "config/hooks.ts", "state/workflow.sqlite"])
     expect(readFileSync(join(f.workspace, file), "utf8")).toBe("preserve")
 })
@@ -244,4 +264,35 @@ test("interruption before observed introduction leaves unprompted sessions; pass
   f.log.get(worker)!.push(idle)
   await forwarding(f.workspace, f.api, f.io).recover()
   expect(f.notices.at(-1)?.resume).toBeFalse()
+})
+
+test("templates respect project boundaries, links, conflicts, dotfiles and README scope", async () => {
+  const f = fixture()
+  const templates = join(f.workspace, "templates/shop")
+  for (const name of ["docs", ".GiT", "linked", "tracked-dir"]) mkdirSync(join(templates, name))
+  for (const file of ["README.md", "docs/README.md", ".env", ".GiT/data", "linked/data", "tracked-dir/data", "dir"])
+    writeFileSync(join(templates, file), "copy")
+  symlinkSync("tracked", join(templates, "alias"))
+  symlinkSync(f.main, join(f.main, "linked"))
+  writeFileSync(join(f.main, "tracked-dir"), "file")
+  mkdirSync(join(f.main, "dir"))
+  writeFileSync(join(f.main, "dir/file"), "keep")
+  f.git("add", ".")
+  f.git("commit", "-qm", "conflicts")
+  await f.execute()
+  for (const file of ["README.md", ".GiT", "alias"])
+    expect(readdirSync(f.tree)).not.toContain(file)
+  for (const file of ["docs/README.md", ".env"])
+    expect(readFileSync(join(f.tree, file), "utf8")).toBe("copy")
+  expect(readFileSync(join(f.tree, "tracked-dir"), "utf8")).toBe("file")
+  expect(readFileSync(join(f.tree, "dir/file"), "utf8")).toBe("keep")
+  expect(f.git("status", "--porcelain")).toBe("")
+  expect(f.run("git", "-C", f.tree, "diff", "--cached", "--name-only")).toBe("")
+})
+
+test("missing template set does not use another project's files", async () => {
+  const f = fixture()
+  renameSync(join(f.workspace, "templates/shop"), join(f.workspace, "templates/other"))
+  await f.execute()
+  expect(readFileSync(join(f.tree, "tracked"), "utf8")).toBe("primary")
 })

@@ -10,23 +10,26 @@ do with the result. The branch, worktree and both sessions remain available.
 
 ## Install
 
-Use Linux with Bun 1.4, Git 2.54 (named hooks), and OpenCode 2.6.7 with Code
+Use Linux with Bun 1.4, Git 2.54, and OpenCode 2.6.7 with Code
 Mode. Use one shared local OpenCode service for the CLI and workspace. The
 plugin needs tool-capable chat models from different families and Jev decision
 model access. Check the [settings and trust assumptions](../config/README.md).
 Use trusted projects and providers: hooks and agents run with your permissions.
 
-Clone this repository as the workspace. From its root:
+Clone this repository as the workspace and run `opencode` at its root.
+OpenCode automatically discovers the tracked plugin in
+`.opencode/plugins/workflow/`, even in an empty workspace. No workflow
+configuration or installation command is required.
+
+Add a project from another terminal at the workspace root, even while
+OpenCode is running:
 
 ```sh
-./bin/test
 git clone <project-url> repositories/shop/main
-./bin/setup
-opencode
 ```
 
-Use an ordinary checkout with an initial commit. Repeat setup for additional
-projects under `repositories/<folder>/main`. Never run `git clean` in the
+Use an ordinary checkout with its own `.git` directory and an initial commit.
+Each delegation looks up `repositories/<folder>/main` directly. Never run `git clean` in the
 workspace: ignored files include projects and local settings.
 
 Try “Delegate this to an engineering pair in shop: …” with the outcome, scope

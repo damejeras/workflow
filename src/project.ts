@@ -1,5 +1,6 @@
 import { lstatSync, realpathSync, mkdirSync, readFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
+import { copyTemplates } from "./templates"
 
 function ensure(ok: unknown, message: string): asserts ok {
   if (!ok) throw new Error(message)
@@ -69,6 +70,10 @@ export async function project(root: string, repository: string, team: string) {
     async prepare(previous?: { base: string; identity: string }, initial = false) {
       const tip = await check()
       if (!previous) {
+        // A stale post-checkout command would fail after Git created the branch.
+        const keys = await git(main, "config", "--local", "--name-only", "--null", "--list")
+        ensure(!keys.split("\0").some(key => key.startsWith("hook.workflow-templates.")),
+          "Inspect hook.workflow-templates before delegation. See config/README.md#upgrade")
         // Exclusive reservation also refuses an empty unrelated directory.
         const refs = await git(main, "for-each-ref", "--format=%(refname)", "refs/heads/" + branch)
         ensure(!refs, "Team branch already exists")
@@ -88,6 +93,7 @@ export async function project(root: string, repository: string, team: string) {
         (!previous || previous.identity === identity) &&
         (previous && !initial || await git(worktree, "rev-parse", "HEAD") === (previous?.base ?? tip)),
         "Checkout does not match the team")
+      if (!previous) copyTemplates(join(root, "templates", repository), worktree)
       return { identity, base: previous?.base ?? tip }
     },
   }

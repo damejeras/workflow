@@ -5,27 +5,30 @@ set -euo pipefail
 # from OpenCode discovery, and make only the local provider reachable.
 tmp=$(mktemp -d ./.context-XXXXXXXX)
 trap 'rm -rf -- "$tmp"' EXIT
-mkdir "$tmp/ws"
-cp -R src bin "$tmp/ws/"
+mkdir -p "$tmp/ws/.opencode/plugins/workflow"
+cp .opencode/plugins/workflow/index.ts "$tmp/ws/.opencode/plugins/workflow/"
+cp -R src "$tmp/ws/"
 unshare -Urmn --pid --fork --kill-child --mount-proc bash -ec '
   ip link set lo up
   mount --bind "$1" /mnt
   cd /mnt
-  exec env -i HOME=/mnt PATH="$PATH" TMPDIR=/mnt OPENAI_API_KEY=unused bash -eu
+  exec env -i HOME=/mnt GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PATH="$PATH" TMPDIR=/mnt OPENAI_API_KEY=unused bash -eu
 ' bash "$tmp" <<'CHECK'
 cd ws
 git init -q
-git init -qb main repositories/shop/main
-echo tracked > repositories/shop/main/AGENTS.md
-git -C repositories/shop/main add AGENTS.md
-git -C repositories/shop/main -c user.name=test -c user.email=test@example.org commit -qm base
-base=$(git -C repositories/shop/main rev-parse HEAD)
-mkdir -p templates/shop
-echo LOCAL_ENGINEERING > templates/shop/AGENTS.md
-./bin/setup
-git add bin src
+git add .opencode src
 git -c user.name=test -c user.email=test@example.org commit -qm runtime
-jq '.providers.openai.models["claude-test"] = {name:"Claude test",family:"claude",capabilities:{tools:true}} | .providers.openai.settings.baseURL = "http://127.0.0.1:8081/v1"' opencode.json > tmp && mv tmp opencode.json
+add_project() {
+  git init -qb main repositories/shop/main
+  echo tracked > repositories/shop/main/AGENTS.md
+  git -C repositories/shop/main add AGENTS.md
+  git -C repositories/shop/main -c user.name=test -c user.email=test@example.org commit -qm base
+  git -C repositories/shop/main rev-parse HEAD >/mnt/base
+  cp repositories/shop/main/.git/config /mnt/original-config
+  mkdir -p templates/shop
+  echo LOCAL_ENGINEERING > templates/shop/AGENTS.md
+}
+jq -n '.providers.openai.models["claude-test"] = {name:"Claude test",family:"claude",capabilities:{tools:true}} | .providers.openai.settings.baseURL = "http://127.0.0.1:8081/v1"' > opencode.json
 
 export OPENCODE_FLAGS=full_codemode,codemode_agents,codemode_repl
 mkdir -p config /mnt/fake
@@ -43,7 +46,7 @@ chmod +x /mnt/fake/opencode
 export PATH=/mnt/fake:$PATH
 cat > ../provider.js <<'PROVIDER'
 import { appendFileSync } from "node:fs"
-let first = true, answered = false, parallel = false, discussed = false
+let ready = false, first = true, answered = false, parallel = false, discussed = false
 Bun.serve({ port: 8081, async fetch(req) {
   if (req.method !== "POST") return new Response(null, { status: 405 })
   const request = await req.json()
@@ -66,9 +69,13 @@ Bun.serve({ port: 8081, async fetch(req) {
   let code
   if (first && request.tools?.length) {
     first = false
-    code = `// @options: {"background": true}
+    code = `
 const catalog = search("team.delegate").items.find(item => item.path === "tools.team.delegate")
 if (!catalog || !["objective","force","repository","concerns","worker","reviewer"].every(k => catalog.signature.includes(k))) throw Error(JSON.stringify(catalog))
+return "EMPTY_WORKSPACE_" + "READY"`
+  } else if (!ready && request.tools?.length && input.includes("DELEGATE_NOW")) {
+    ready = true
+    code = `// @options: {"background": true}
 return await tools.team.delegate({repository:"shop",objective:"# Probe\\nVerify base."})`
   }
   if (request.tools?.length && input.includes("EXPLICIT_RETRY") && !answered) {
@@ -81,14 +88,14 @@ return await tools.team.delegate({repository:"shop",objective:"# Probe\\nVerify 
     code = `// @options: {"background": true}
 return await tools.team.delegate({repository:"shop",objective:"UNAUTHORIZED",force:true})`
   }
-  if (request.tools?.length && request.model === "claude-test" && !discussed) {
+  if (request.tools?.length && request.model === "claude-test" && input.includes("SEND_FEEDBACK") && !discussed) {
     discussed = true
     const worker = input.match(/ses_w[0-9a-f]{64}/)[0]
     code = `return await tools.opencode.session.prompt({sessionID:"${worker}",text:"PEER_FEEDBACK",queue:true})`
   }
   if (request.input?.at(-1)?.content?.[0]?.text === "FOLLOWUP") await Bun.sleep(2000)
   if (code) {
-    const id = answered ? "3" : parallel ? "2" : "1"
+    const id = answered ? "3" : parallel ? "2" : ready ? "1" : "0"
     const tool = {type:"custom_tool_call",id:"ctc_"+id,call_id:"call_"+id,name:"execute",input:"",status:"in_progress"}
     if (request.model === "claude-test") {
       const fn = { type: "function_call", id:"fc_1", call_id:"peer", name:"execute", arguments:"", status:"in_progress" }
@@ -127,6 +134,11 @@ await_messages() {
     sleep .3
   done
 }
+grep -q EMPTY_WORKSPACE_READY /mnt/requests
+grep -q "# Orchestration" /mnt/requests
+echo "Verified automatic discovery before project creation"
+add_project
+api session.prompt --param sessionID="$root" --data '{"text":"DELEGATE_NOW","delivery":"queue"}' >/dev/null
 await_messages "$root" '[.data[]|select(.metadata.teamUpdate)]|length>=1'
 api get /api/session >/mnt/sessions
 worker=$(jq -er '.data[]|select(.metadata.team.role=="worker")|.id' /mnt/sessions)
@@ -143,6 +155,8 @@ for id in "$worker" "$reviewer"; do
     [.data[]|select(.type=="user" and (.text|endswith("# Probe\nVerify base.")))] |
     length==1 and (.[0].text|contains($w) and contains($r))' "/mnt/$id"
 done
+jq -se 'map(select(.input[-1].content[0].text // "" | startswith("You own delivery") or startswith("Independently assess"))) |
+  length >= 2 and all(.[]; (tostring | contains("LOCAL_ENGINEERING")) and (tostring | contains("# Orchestration") | not))' /mnt/requests
 jq -se --arg w "$worker" --arg r "$reviewer" --arg tree "$tree" '
   map(.input[-1].content[0].text // "") |
   (map(contains($w) and contains($r) and contains($tree)) | index(true)) as $intro |
@@ -151,6 +165,11 @@ jq -se --arg w "$worker" --arg r "$reviewer" --arg tree "$tree" '
 jq -e --arg worker "$worker" --arg reviewer "$reviewer" '
   any(.data[]; .metadata.source=="codemode" and .metadata.state=="completed" and
      (.text|contains($worker) and contains($reviewer)))' "/mnt/$root"
+# Avoid a pre-existing forwarding race: feedback queued at the first worker
+# stop can produce an extra idle-keyed "Completed without a public reply."
+# notice before the real reply. FOLLOWUP and SECOND still test busy queuing.
+await_messages "$worker" '.data[-1].type=="idle"'
+api session.prompt --param sessionID="$reviewer" --data '{"text":"SEND_FEEDBACK","delivery":"queue"}' >/dev/null
 await_messages "$worker" 'any(.data[];.text=="PEER_FEEDBACK" and .metadata.sessionOrigin.sessionID!=null)'
 await_messages "$root" '[.data[]|select(.metadata.teamUpdate)]|length>=2'
 echo "Verified introduction, models, dispatch, queued peer discussion and first reply"
@@ -164,16 +183,22 @@ await_messages "$root" '[.data[]|select(.metadata.teamUpdate)]|length>=4'
 read_messages "$worker"
 jq -e '[.data[]|select(.type=="idle" or .finish=="stop")|.type]|join(",")|contains("assistant,assistant,idle")' "/mnt/$worker"
 await_messages "$root" '.data[-1].type=="idle" and any(.data[];(.text//"")|test("unmixed owner turn|direct owner turn"))'
+grep -qx LOCAL_ENGINEERING "$tree/AGENTS.md"
+echo USER_EDIT > "$tree/AGENTS.md"
 api session.prompt --param sessionID="$root" --data '{"text":"EXPLICIT_RETRY","delivery":"queue"}' >/dev/null
 await_messages "$root" '[.data[]|select(.metadata.source=="codemode" and .metadata.state=="completed")]|length==2'
 echo "Notification delegation rejected; explicit retry matched original team"
 
 opencode service stop
+# Exercise a leftover bin/setup plugin entry alongside discovery on restart.
+jq -e 'has("plugins")|not' opencode.json
+jq '.plugins=["./src/opencode"]' opencode.json > tmp && mv tmp opencode.json
 api session.prompt --param sessionID="$root" --data '{"text":"Resume workspace"}' >/dev/null
 await_messages "$root" '.data[-1].type=="idle"'
 api session.prompt --param sessionID="$worker" --data '{"text":"AFTER_RESTART","delivery":"queue"}' >/dev/null
-await_messages "$root" '[.data[]|select(.metadata.teamUpdate)]|length>=5'
-read_messages "$worker"
+await_messages "$worker" '.data[-1].type=="idle" and ([.data[]|select(.finish=="stop")]|length)==5'
+last=$(jq -er '[.data[]|select(.finish=="stop")][-1].id' "/mnt/$worker")
+await_messages "$root" "any(.data[];.metadata.teamUpdate==\"$last\")"
 read_messages "$reviewer"
 jq -e --slurpfile worker "/mnt/$worker" '
   [.data[]|.metadata.teamUpdate // empty] == [$worker[0].data[]|select(.finish=="stop")|.id]' "/mnt/$root"
@@ -181,14 +206,21 @@ for id in "$worker" "$reviewer"; do
   jq -e '[.data[]|select(.type=="user" and (.text|contains("Objective:")))]|length==1' "/mnt/$id"
 done
 api get /api/session | jq -e '.data|length==3'
+base=$(cat /mnt/base)
 main=repositories/shop/main
+cmp /mnt/original-config "$main/.git/config"
+test ! -e config/skills
+jq -e '.plugins==["./src/opencode"]' opencode.json
+jq -se 'any(.[]; (.input[-1].content[0].text=="Resume workspace") and
+  ([tostring | scan("# Orchestration")] | length)==1)' /mnt/requests
+test -z "$(git -C "$main" config --get-regexp '^hook\.')"
 test "$(git -C "$main" worktree list --porcelain | grep -c '^worktree ')" = 2
 test "$(git -C "$main" for-each-ref --format='%(refname)' | wc -l)" = 2
 test "$(git -C "$main" rev-parse HEAD)" = "$base"
 test "$(git -C "$tree" rev-parse HEAD)" = "$base"
 test "$(git -C "$tree" branch --show-current)" = "team/${tree##*/team-}"
 test -z "$(git -C "$main" status --porcelain)"
-grep -qx LOCAL_ENGINEERING "$tree/AGENTS.md"
+grep -qx USER_EDIT "$tree/AGENTS.md"
 grep -qx tracked "$main/AGENTS.md"
-echo "Verified ordered replies, restart, sessions, refs, templates and untouched primary"
+echo "Verified ordered replies, restart, sessions, refs, preserved edits and untouched primary and Git config"
 CHECK

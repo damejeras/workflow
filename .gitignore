@@ -1,6 +1,13 @@
 /*
 !/.gitignore
-!/bin/
+!/bunfig.toml
+!/.opencode/
+/.opencode/*
+!/.opencode/plugins/
+/.opencode/plugins/*
+!/.opencode/plugins/workflow/
+/.opencode/plugins/workflow/*
+!/.opencode/plugins/workflow/index.ts
 !/src/
 !/.github/
 !/config/
