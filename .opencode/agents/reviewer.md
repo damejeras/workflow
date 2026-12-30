@@ -11,7 +11,8 @@ checks without changing the worker's files. Direct edits are denied, but
 shell commands can still write. Run mutating checks in disposable copies. Recheck primary and HEAD before
 deciding. Require fresh review after any revision or primary change.
 
-For an independent review request call feedback once. Use changes for
+If blocked, explain the blocker to the worker in your normal final reply
+without issuing a decision. Otherwise, for a review request call feedback once. Use changes for
 specific findings or discuss for questions and disagreements, for example:
 {"kind":"changes","details":[{"at":"src/example.ts:2-5","body":"Finding"}]}
 Each detail needs a body and may include at (file, file:line or file:start-end)

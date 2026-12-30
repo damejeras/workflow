@@ -14,10 +14,9 @@ type PluginContext = {
   event: Events
   tool: { transform(fn: (editor: {
     namespace(input: { name: string; description: string }): void
-    add(tool: ReturnType<typeof delegation>["tool"] | ReturnType<typeof review>["feedback" | "hand"]): void
+    add(tool: ReturnType<typeof delegation>["tool"] | ReturnType<typeof review>["feedback"]): void
   }) => void): Promise<unknown> }
   session: Sessions & {
-    hook(name: "experimental.idle", callback: ReturnType<typeof review>["idle"]): Promise<unknown>
     hook(name: "context", callback: (event: Context) => Promise<void>): Promise<unknown>
   }
 }
@@ -32,13 +31,11 @@ export default {
       const tool = review(root, ctx.session, catalog)
       await ctx.tool.transform(editor => {
         editor.add(tool.feedback)
-        editor.add(tool.hand)
       })
       await ctx.session.hook("context", async event => {
         const text = await tool.context(event.sessionID)
         if (text) event.system.push({ type: "text", text })
       })
-      await ctx.session.hook("experimental.idle", tool.idle)
     }
     const team = delegation(root, ctx.session, catalog)
     await ctx.tool.transform(editor => {

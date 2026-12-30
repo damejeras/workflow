@@ -140,7 +140,7 @@ service and projects, uses a local scripted provider with two model IDs and
 stubs Jev responses. It checks discovery before adding a project, native role isolation, edits to
 agent guidance, the nested project default, Code Mode
 calls, two structured rounds, delayed oversight, denied reviewer edits,
-manual compaction, repeated idle reminders, escalation and new instructions,
+manual compaction, ordinary blocker replies and new instructions,
 permissions and forms on both children, message counts,
 retry, restart with the old plugin entry, refs, template edits and unchanged Git
 configuration. It doesn't test credentials, real model judgment or live

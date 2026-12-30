@@ -15,10 +15,10 @@ Pass the exact repository folder and nonempty plain text or Markdown.
 owner. `force: true` overrides only these findings. Invalid inputs and
 screening failures stop before worktree or session creation.
 
-The introduction exposes both session IDs, worktree and branch to the calling session
-before work starts. Keep these details internal unless the owner asks.
-The call returns
-`{team, worker, reviewer, branch, worktree}`. OpenCode creates a worker child
+The introduction gives the calling session both session IDs and the
+worktree path before work starts. Keep these details internal unless the
+owner asks. The call returns `{worker, reviewer, worktree}`.
+OpenCode creates a worker child
 of the calling session, moves it into the validated checkout and creates its
 reviewer child there. The sessions use the native `worker` and `reviewer`
 agents with explicit session rules in addition to agent and project defaults.
@@ -26,16 +26,21 @@ Parent overrides are not inherited. Direct edits to
 `*.git` (including the worktree link) are denied for the worker and all
 direct edits are denied for the reviewer. The reviewer can still write via
 the shell; use trusted reviewers and check Git before and after each round.
-Only the worker gets the assignment. The initial templates can change tracked files;
+Only the worker gets the assignment: the primary path, base revision and
+objective. Both agents already run in the assigned checkout.
+The initial templates can change tracked files;
 review those changes.
 
 ## Review and oversight
 
 The [worker](../.opencode/agents/worker.md) and [reviewer](../.opencode/agents/reviewer.md)
-share two direct tools. OpenCode supplies the selected agent's instructions.
-The plugin adds the role ID, primary path and verified objective on each
-request, including after compaction. The assignment receipt contains team
-and objective data, so editing agent guidance leaves it valid. A typical exchange:
+share the direct `feedback` tool. OpenCode supplies the selected agent's instructions.
+The plugin adds the role, primary path and verified objective on each
+request, including after compaction. Assignment and review prompts omit explicit
+team and session IDs. Routing and attribution use session metadata and
+message receipts. The worktree path still includes the team key.
+Retries also recognize the exact earlier introductions, assignments and
+review requests. A typical exchange:
 
 ```json
 {"kind":"request","details":[{"body":"Storefront tests passed; screenshots simulated."}]}
@@ -63,19 +68,11 @@ on current primary, or verifies the exact unchanged revision. Check the
 round, candidate, author and source message IDs in both histories, successful
 execution and clean Git state. Obtain fresh approval after changes.
 
-OpenCode's experimental idle hook reminds either engineer on each premature
-stop while review is owed. It leaves standalone oversight and work before
-submission alone. It skips synthetic-only wakes and waits until a pending
-review has ended before reminding the worker to submit again.
-
-`raise_hand({reason})` retains a nonblank reason in the caller's tool input
-even on a dirty checkout. The receipt allows that caller to finish this
-execution. The exemption expires at idle or the next delivered instruction.
-The immediate parent receives the caller's final explanation natively. For
-a reviewer blocker the worker's feedback result contains only the round and
-`unapproved` status. The worker remains responsible for follow-up. A new
-instruction in the same worker session brings back reminders for unresolved
-review, even before another submission.
+When blocked, finish with a normal final reply explaining the blocker to
+your immediate parent. A successful reviewer reply without a decision
+returns only the round and `unapproved` status through feedback. The worker
+reports the blocker to the calling session, including after a timeout or
+interruption. Neither child retries automatically.
 
 The calling session receives the worker's final result. Pending permissions and forms
 on either child are signaled separately; inspect the original request by ID.
@@ -111,9 +108,10 @@ missing steps. An interruption before recording a prepared checkout may
 leave unverified files. Stop for owner inspection on any mismatch, legacy
 peer team or unverified checkout.
 
-A review timeout leaves the reviewer intact. Inspect both sessions under
-the original IDs. After an interrupted wait, failed execution or missing
-answer, resolve the cause and start a fresh explicit round once reviewer
-execution has ended. There is no automatic replay. Never infer approval
+A review timeout leaves the reviewer intact. The orchestrator inspects
+both histories under the original IDs after a blocker, interrupted wait,
+failed execution or missing answer. It decides when to resume and may
+direct a fresh round once reviewer execution has ended.
+There is no automatic replay. Never infer approval
 from silence, a failed turn or an unrelated answer. If still blocked,
 report the specific blocker and supporting evidence to the owner.

@@ -20,7 +20,7 @@ The [worker](.opencode/agents/worker.md) and
 Use the role assigned to your session.
 
 OpenCode loads these instructions directly. The plugin supplies assignment
-details, review reminders and tool descriptions. See the [review protocol](objectives/README.md).
+details and tool descriptions. See the [review protocol](objectives/README.md).
 
 ## Owner conversations at the workspace root
 
@@ -74,6 +74,10 @@ session.prompt with queue: true to contact either ID directly. Read each
 session's retained messages by ID for oversight, especially the reviewer's
 own feedback tool call. Read oversight answers in the addressed history.
 Let the worker manage discussion and review. Avoid routine status requests.
+
+On a blocker, timeout or interruption, inspect both histories and decide
+whether and when to resume. Let any active reviewer execution end before
+directing a fresh round. Never infer approval from a final reply.
 
 Before accepting delivery, match the objective and worker submission to
 the assigned reviewer's completed feedback({kind:"approve"}) in that round.

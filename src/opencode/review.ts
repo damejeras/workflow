@@ -3,7 +3,7 @@ import { digest } from "../objectives/evaluate"
 import { project } from "../project"
 import { settings } from "../settings"
 import { history, members, pending, teamKey, type Assignment, type Message, type Model, type Sessions } from "./client"
-import { assignment, models, receipt, reservation, sameModel, send, shape, verify, type Catalog } from "./delegate"
+import { assignmentReceipt, models, receipt, reservation, sameModel, send, shape, verify, type Catalog } from "./delegate"
 
 type Checkout = Awaited<ReturnType<typeof project>>
 type Candidate = Awaited<ReturnType<Checkout["candidate"]>>
@@ -20,11 +20,18 @@ const options = { codemode: false }
 const result = (value: unknown) => ({ content: JSON.stringify(value) })
 const current = (ms: Message[]) => ms.slice(ms.findLastIndex(m => m.type === "idle") + 1)
 
+// Bind the worker to the receipt rather than putting its ID in the text.
+function reviewID(a: Assignment, text: string) {
+  return "msg_" + digest(JSON.stringify([a.worker, a.reviewer, text]))
+}
+
 function submission(m: Message, a: Assignment): Feedback | undefined {
-  if (m.type !== "user" || !m.text?.startsWith(prefix) ||
-      m.id !== "msg_" + digest(a.reviewer + m.text)) return
+  if (m.type !== "user" || !m.text?.startsWith(prefix)) return
+  const legacy = m.id === "msg_" + digest(a.reviewer + m.text)
+  if (!legacy && m.id !== reviewID(a, m.text)) return
   const value = JSON.parse(m.text.slice(prefix.length))
-  if (value.author === a.worker) return value
+  if (legacy) return value.author === a.worker ? value : undefined
+  if (!("author" in value)) return { ...value, author: a.worker }
 }
 
 function reviewPending(turn: Message[], inbox: Message[], a: Assignment) {
@@ -107,9 +114,11 @@ function answer(messages: Message[], prompt: { id: string; text: string }, sent:
       last.agent !== "reviewer" || !sameModel(last.model, model)) throw Error("Missing successful reviewer reply")
   const completed = last.time!.completed!
   const actions = calls(run, model, "reviewer")
+  // A legacy blocker still vetoes any decision in the same execution.
   const hand = actions.findLast(c => c.name === "raise_hand" && c.value.round === sent.round &&
     c.value.sourceID === c.message.id && c.value.author === a.reviewer)
-  if (hand) return { text, completed, response: { kind: "unapproved", round: sent.round } }
+  if (hand || !run.some(m => m.content?.some(p => p.type === "tool" && p.name === "feedback")))
+    return { text, completed, response: { kind: "unapproved", round: sent.round } }
   const decision = actions[0]
   if (actions.length !== 1 || decision.name !== "feedback" || decision.value.author !== a.reviewer ||
       decision.value.sourceID !== decision.message.id || decision.value.round !== sent.round || !Bun.deepEquals(decision.value.candidate, sent.candidate) ||
@@ -142,7 +151,7 @@ export function review(root: string, session: Sessions, catalog: Catalog,
     const worker = await io.history(a.worker)
     const source = worker.find(m => m.id === "msg_" + digest(a.worker + ":assignment"))
     const text = source?.text?.split("\n\nObjective:\n").slice(1).join("\n\nObjective:\n")
-    if (!text || digest(text) !== a.objectiveHash || !receipt(worker, assignment(a, text)))
+    if (!text || digest(text) !== a.objectiveHash || !assignmentReceipt(worker, a, text))
       throw Error("Missing worker assignment")
     return text
   }
@@ -187,8 +196,9 @@ export function review(root: string, session: Sessions, catalog: Catalog,
     }
     if (reviewPending(turn, inbox, a)) throw Error("Another review is pending")
     const sent = await prepare(input, call, crypto.randomUUID(), candidate, checkout, ids)
-    const text = prefix + JSON.stringify(sent)
-    const prompt = { sessionID: a.reviewer, id: "msg_" + digest(a.reviewer + text), text }
+    const { author, ...request } = sent
+    const text = prefix + JSON.stringify(request)
+    const prompt = { sessionID: a.reviewer, id: reviewID(a, text), text }
     signal.throwIfAborted()
     await send(session, prompt)
     signal.throwIfAborted()
@@ -197,6 +207,13 @@ export function review(root: string, session: Sessions, catalog: Catalog,
       signal.throwIfAborted()
       const decision = answer(await io.history(a.reviewer), prompt, sent, a, model)
       if (decision) {
+        if ((await get(sessionID)).revert) throw Error("Worker revert staged")
+        // A successful stop without a decision closes the wait even if
+        // the native explanation has not reached the worker yet.
+        if (decision.response.kind === "unapproved") {
+          signal.throwIfAborted()
+          return decision.response
+        }
         // Wait for native delivery too: a late child result can wake an
         // already-idle worker. It may contain a separate oversight answer.
         const notices = [...await io.pending(sessionID), ...await io.history(sessionID)]
@@ -206,12 +223,9 @@ export function review(root: string, session: Sessions, catalog: Catalog,
             meta.state === "completed" && (m.time?.created ?? 0) >= decision.completed &&
             (m.text ?? m.payload?.text)?.includes(decision.text)
         })
-        if ((await get(sessionID)).revert) throw Error("Worker revert staged")
         if (delivered) {
-          if (decision.response.kind !== "unapproved") {
-            await validate()
-            if (!Bun.deepEquals(candidate, await checkout.candidate())) throw Error("Stale review")
-          }
+          await validate()
+          if (!Bun.deepEquals(candidate, await checkout.candidate())) throw Error("Stale review")
           signal.throwIfAborted()
           return decision.response
         }
@@ -240,20 +254,6 @@ export function review(root: string, session: Sessions, catalog: Catalog,
     },
   }
 
-  const hand = {
-    name: "raise_hand", options, description: "Record an engineering blocker with its reason.",
-    input: shape({ reason: string }),
-    async execute({ reason }: { reason: string }, call: Call) {
-      if (typeof reason !== "string" || !reason.trim()) throw Error("Expected a reason")
-      const a = await assigned(call)
-      const latest = a.role === "reviewer" && current(await io.history(a.reviewer)).findLast(m => submission(m, a))
-      const round = latest ? submission(latest, a)!.round : undefined
-      // The reason stays in the caller's retained tool input.
-      return result({ author: call.sessionID, sourceID: call.messageID, round, timestamp: Date.now(),
-        message: "You may finish this execution with your final explanation." })
-    },
-  }
-
   async function context(sessionID: string) {
     const found = await member(sessionID)
     if (!found) return
@@ -261,46 +261,5 @@ export function review(root: string, session: Sessions, catalog: Catalog,
     return `Team role: ${a.role}\nPrimary: ${join(root, "repositories", a.repository, "main")}\nObjective:\n${await objective(a)}`
   }
 
-  async function idle({ sessionID }: { sessionID: string }) {
-    const found = await member(sessionID)
-    if (!found) return
-    const { a, model } = found
-    const messages = await io.history(sessionID)
-    const turn = current(messages)
-    const instruction = turn.findLastIndex(m => m.type === "user")
-    if (calls(turn.slice(instruction + 1), model, a.role).some(c => c.name === "raise_hand")) return
-    if (a.role === "reviewer") {
-      if (!openRound(turn, a, model)) return
-    } else {
-      // A new instruction reopens unfinished work across idle boundaries.
-      // A synthetic-only wake does not. Match actual submissions, since a
-      // tool error can happen either before dispatch or during the wait.
-      const attempted = (m: Message) => m.content?.some(p => p.name === "feedback")
-      if (instruction < 0 && !turn.some(attempted)) return
-      const attempts = new Set(messages.filter(attempted).map(m => m.id))
-      if (!attempts.size) return
-      const inbox = await io.pending(a.reviewer)
-      const reviews = await io.history(a.reviewer)
-      if (reviewPending(current(reviews), inbox, a)) return
-      const sent = reviews.map(m => submission(m, a)).findLast(s => s && attempts.has(s.sourceID))
-      if (!sent) return
-      const answer = calls(messages, model, "worker").findLast(c => c.name === "feedback" && c.message.id === sent.sourceID)
-      if (answer?.value.kind === "approve" && answer.value.round === sent.round && answer.value.author === a.reviewer) {
-        // Later oversight of a completed assignment need not reopen review.
-        if (!turn.includes(answer.message)) return
-        try {
-          const checkout = await project(root, a.repository, a.team)
-          await checkout.prepare(a)
-          if (Bun.deepEquals(answer.value.candidate, await checkout.candidate())) return
-        } catch {
-          // A changed checkout requires fresh review.
-        }
-      }
-    }
-    const text = `Feedback still owed. ${a.role === "worker" ? "Resolve findings and obtain approval" : "Answer the request"} with feedback. If blocked, call raise_hand with the reason to return control to your parent, then give a complete final response.`
-    await session.synthetic({ sessionID, id: "msg_" + digest(crypto.randomUUID()), text,
-      description: text, metadata: { teamReminder: a.role } })
-  }
-
-  return { feedback, hand, context, idle }
+  return { feedback, context }
 }

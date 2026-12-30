@@ -5,9 +5,10 @@ import { project } from "../project"
 import { settings } from "../settings"
 import {
   history, members, pages, pending, teamKey,
-  type Message, type Session, type Assignment, type Model, type Sessions, type Team,
+  type Message, type Session, type Assignment, type Model, type Sessions,
 } from "./client"
 
+type Dispatch = Pick<Assignment, "worker" | "reviewer" | "worktree">
 type Input = { repository: string; objective: string; force?: boolean }
 type Available = Model & {
   enabled: boolean; status: string; family?: string; variants: { id: string }[]; capabilities: { tools: boolean }
@@ -62,15 +63,24 @@ export function sameModel(actual: Model | undefined, expected: Model) {
     (actual.variant ?? "default") === (expected.variant ?? "default")
 }
 
-export function assignment(a: Assignment, objective: string) {
+function assignment(a: Assignment, objective: string, legacy = false) {
   const main = join(a.workspace, "repositories", a.repository, "main")
-  const text = `Worker assignment: Team ${a.team}. Worker: ${a.worker}. Reviewer: ${a.reviewer}. Orchestrator: ${a.origin}.\nPrimary: ${main} at ${a.base}. Branch: ${a.branch}. Worktree: ${a.worktree}.\n\nObjective:\n${objective}`
+  const ids = legacy ? `Team ${a.team}. Worker: ${a.worker}. Reviewer: ${a.reviewer}. Orchestrator: ${a.origin}.\n` : ""
+  const paths = legacy ? ` Branch: ${a.branch}. Worktree: ${a.worktree}.` : ""
+  const text = `Worker assignment: ${ids}Primary: ${main} at ${a.base}.${paths}\n\nObjective:\n${objective}`
   return { sessionID: a.worker, id: "msg_" + digest(a.worker + ":assignment"), text }
 }
 
-export function receipt(messages: Message[], prompt: { id: string; text: string }) {
+// On retry accept only the two exact assignment formats. New sends still
+// require a receipt matching the prompt actually sent.
+export function assignmentReceipt(messages: Message[], a: Assignment, objective: string) {
+  return receipt(messages, assignment(a, objective), assignment(a, objective, true).text)
+}
+
+export function receipt(messages: Message[], prompt: { id: string; text: string }, legacy?: string) {
   const match = messages.find(m => m.id === prompt.id)
-  if (match && (match.type !== "user" || (match.text ?? match.payload?.text) !== prompt.text))
+  const text = match?.text ?? match?.payload?.text
+  if (match && (match.type !== "user" || (text !== prompt.text && (!legacy || text !== legacy))))
     throw new Error("Prompt mismatch")
   return match
 }
@@ -99,7 +109,7 @@ export function reservation(root: string, team: string) {
 
 export function delegation(root: string, session: Sessions, catalog: Catalog,
   io = { evaluate, history, pending }) {
-  const active = new Map<string, Promise<Team | { concerns: string[] }>>()
+  const active = new Map<string, Promise<Dispatch | { concerns: string[] }>>()
   const notices = new Map<string, { origin: string; text: string; resolve(): void }>()
 
   function observe(origin: string, messages: { metadata?: Record<string, unknown>; content: unknown }[]) {
@@ -111,20 +121,22 @@ export function delegation(root: string, session: Sessions, catalog: Catalog,
     }
   }
 
-  async function introduce(origin: string, team: Team, signal: AbortSignal) {
+  async function introduce(origin: string, team: Assignment, signal: AbortSignal) {
     const id = "msg_" + digest(team.team + ":introduction")
-    const text = `Team ${team.team}\nWorker: ${team.worker}\nReviewer: ${team.reviewer}\nWorktree: ${team.worktree}\nBranch: ${team.branch}`
+    const text = `Worker: ${team.worker}\nReviewer: ${team.reviewer}\nWorktree: ${team.worktree}`
+    const legacy = `Team ${team.team}\n${text}\nBranch: ${team.branch}`
+    const matches = (value?: string) => value === text || value === legacy
     const inbox = await io.pending(origin)
     const prior = (await io.history(origin)).find(m => m.id === id)
     if (prior) {
-      if (prior.type !== "synthetic" || prior.metadata?.teamIntroduction !== id || prior.text !== text)
+      if (prior.type !== "synthetic" || prior.metadata?.teamIntroduction !== id || !matches(prior.text))
         throw new Error("Conflicting introduction")
       return
     }
     const queued = inbox.find(m => m.id === id)
     if (queued && (queued.type !== "synthetic" || queued.payload?.metadata?.teamIntroduction !== id ||
-        queued.payload.text !== text)) throw new Error("Conflicting introduction")
-    const observed = new Promise<void>(resolve => notices.set(id, { origin, text, resolve }))
+        !matches(queued.payload.text))) throw new Error("Conflicting introduction")
+    const observed = new Promise<void>(resolve => notices.set(id, { origin, text: queued?.payload?.text ?? text, resolve }))
     const stop = AbortSignal.any([signal, AbortSignal.timeout(60000)])
     try {
       await Promise.race([
@@ -146,7 +158,7 @@ export function delegation(root: string, session: Sessions, catalog: Catalog,
     const checkout = await project(root, repository, team)
     const ids = members(team)
     const { branch, worktree } = checkout
-    const result = { team, branch, worktree, ...ids }
+    const result = { ...ids, worktree }
     const sessions = await pages(cursor => session.list({ limit: 100, ...(cursor ? { cursor } : { order: "asc" }) }))
     const prior = roles.map(role => sessions.find(s => s.id === ids[role]))
     const record = reservation(root, team)
@@ -162,7 +174,7 @@ export function delegation(root: string, session: Sessions, catalog: Catalog,
     signal.throwIfAborted()
     const identity = await checkout.prepare(previous)
     const a: Assignment = {
-      ...result, ...identity, origin, role: "worker", repository, workspace: root,
+      ...result, team, branch, ...identity, origin, role: "worker", repository, workspace: root,
       objectiveHash: digest(objective), workerModel: config.worker, reviewerModel: config.reviewer,
     }
     if (previous && !Bun.deepEquals(previous, a)) throw new Error("Conflicting team record")
@@ -179,7 +191,7 @@ export function delegation(root: string, session: Sessions, catalog: Catalog,
     }
     async function beforeAssignment() {
       const messages = await activity(a.worker)
-      if (receipt(messages, prompt)) return false
+      if (assignmentReceipt(messages, a, objective)) return false
       if (messages.length !== 1 || messages[0].type !== "location-switched" ||
           messages[0].location?.directory !== worktree || messages[0].previous?.location.directory !== start)
         throw new Error("Unexpected activity before assignment")
@@ -210,7 +222,7 @@ export function delegation(root: string, session: Sessions, catalog: Catalog,
       verify(await session.get({ sessionID: a.worker }), a, selected.worker)
     }
     if (!reviewer) await create(r, a.worker, worktree)
-    await introduce(origin, result, signal)
+    await introduce(origin, a, signal)
     await checkout.prepare(a, true)
     for (const member of [a, r])
       verify(await session.get({ sessionID: member[member.role] }), member, selected[member.role])
@@ -226,7 +238,7 @@ export function delegation(root: string, session: Sessions, catalog: Catalog,
     options: { namespace: "team", codemode: { idempotent: true } },
     description: 'With explicit owner direction delegate plain text or Markdown to an independent pair. Exact repository folder. Use // @options: {"background": true}. Returns after dispatch. Force overrides quality findings only.',
     input: shape({ repository: string, objective: string, force: { type: "boolean" } }, ["repository", "objective"]),
-    output: { anyOf: [shape({ team: string, worker: string, reviewer: string, branch: string, worktree: string }),
+    output: { anyOf: [shape({ worker: string, reviewer: string, worktree: string }),
       shape({ concerns: { type: "array", items: string } })] },
     async execute(input: Input, call: { sessionID: string; signal: AbortSignal }) {
       const { sessionID, signal } = call

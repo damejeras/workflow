@@ -54,7 +54,7 @@ export PATH=/mnt/fake:$PATH
 cat > ../provider.js <<'PROVIDER'
 import { appendFileSync } from "node:fs"
 const asked = new Set()
-let reviewerStops = 0
+let reviewerSteps = 0
 let decision = "", round = 0, serial = 0
 let ready = false, first = true, answered = false, discussed = false
 Bun.serve({ port: 8081, async fetch(req) {
@@ -95,7 +95,7 @@ return await tools.team.delegate({repository:"shop",objective:"# Probe\\nVerify 
   }
   if (probe("FOLLOW_UP_WORK")) {
     const worker = input.match(/ses_w[0-9a-f]{64}/)[0]
-    code = `return await tools.opencode.session.prompt({sessionID:"${worker}",text:"AFTER_HAND_IDLE",queue:true})`
+    code = `return await tools.opencode.session.prompt({sessionID:"${worker}",text:"AFTER_BLOCKER",queue:true})`
   }
   if (probe("ASK_EARLY")) {
     const reviewer = input.match(/ses_r[0-9a-f]{64}/)[0]
@@ -131,12 +131,9 @@ return "BASE_"+"CHECKED"`
       round++
       review = {kind:"request",details:[{body:"base checked"}]}
     } else if (round === 2 && input.includes("LINE_FINDING")) {
-      if ((input.match(/Feedback still owed/g) ?? []).length < 2) output = "PREMATURE_WORKER"
-      else {
-        const to = input.match(/detail_[0-9a-f-]{36}/)?.[0]
-        round++
-        review = {kind:"discuss",details:[{to,body:"INTENTIONAL_CHANGE"}]}
-      }
+      const to = input.match(/detail_[0-9a-f-]{36}/)?.[0]
+      round++
+      review = {kind:"discuss",details:[{to,body:"INTENTIONAL_CHANGE"}]}
     } else {
       const answer = request.input.findLast(p => p.type === "function_call_output")
       output = answer?.output?.includes('"kind":"approve"') ? "WORKER_FINAL" : "WORKER_ERROR"
@@ -145,14 +142,13 @@ return "BASE_"+"CHECKED"`
   const current = request.input?.at(-1)?.content?.[0]?.text
   if (request.tools?.length && request.model === "claude-test") {
     output = "REVIEW_DONE_" + round
-    if (current === "EARLY_QUESTION") output = "EARLY_ANSWER: APPROVED in prose only"
+    if (current === "EARLY_QUESTION") code = 'return "EARLY_QUESTION_SEEN"'
     else if (current === "OVERSIGHT") output = "OVERSIGHT_ANSWER: APPROVED in prose only"
     else if (round === 2 && !decision) {
-      if (reviewerStops++ < 2) {
-        if (process.env.DELAY && reviewerStops === 1) await Bun.sleep(3500)
-        output = "PREMATURE_REVIEWER"
+      if (reviewerSteps++ === 0) {
+        if (process.env.DELAY) await Bun.sleep(3500)
+        code = 'return await Bun.write("forbidden","test")'
       }
-      else if (reviewerStops === 3) code = 'return await Bun.write("forbidden","test")'
       else {
         decision = "changes"
         review = {kind:"changes",details:[{at:"AGENTS.md:1-1",body:"LINE_FINDING"}]}
@@ -197,22 +193,13 @@ return "BASE_"+"CHECKED"`
 ## Important Context
 - (none)`
   if (request.tools?.length && input.includes("Team role: worker") && input.includes("BLOCKED_PROBE")) {
-    if (input.includes("AFTER_HAND_IDLE")) {
-      if (current?.startsWith("Feedback still owed")) review = {reason:"still blocked"}
-      else output = input.includes("still blocked") ? "FOLLOW_UP_EXPLANATION" : "FOLLOW_UP_PREMATURE"
-    } else if (probe("BLOCKED_PROBE")) review = {kind:"request",details:[{body:"NEED_HELP"}]}
-    else if (current?.startsWith("Feedback still owed")) review = {reason:input.includes("NEW_INSTRUCTION") ? "second reason" : "first reason"}
-    else if (input.includes("second reason")) output = "WORKER_EXPLANATION"
-    else if (input.includes("first reason") && !input.includes("NEW_INSTRUCTION")) {
-      await Bun.sleep(2500)
-      output = "FIRST_EXPLANATION"
-    } else output = "STOP_WITHOUT_APPROVAL"
+    if (input.includes("AFTER_BLOCKER")) output = "FOLLOW_UP_EXPLANATION"
+    else if (probe("BLOCKED_PROBE")) review = {kind:"request",details:[{body:"NEED_HELP"}]}
+    else output = "WORKER_EXPLANATION"
   }
   if (request.tools?.length && request.model === "claude-test" && input.includes("NEED_HELP")) {
-    if (probe("NEED_HELP")) {
-      await Bun.write("/mnt/checkout/dirty", "uncommitted")
-      review = {reason:"review blocked"}
-    } else output = "REVIEWER_EXPLANATION"
+    await Bun.write("/mnt/checkout/dirty", "uncommitted")
+    output = "REVIEWER_EXPLANATION"
   }
   const form = probe("ASK_FORM")
   if (form || probe("ASK_PERMISSION")) code = 'return await tools.read({path:".env"})'
@@ -224,7 +211,7 @@ return "BASE_"+"CHECKED"`
     const id = String(++serial)
     const tool = {type:"custom_tool_call",id:"ctc_"+id,call_id:"call_"+id,name:"execute",input:"",status:"in_progress"}
     if (request.model === "claude-test" || form || review) {
-      const fn = { type: "function_call", id:"fc_"+id, call_id:"peer"+id, name:form ? "question" : review?.reason ? "raise_hand" : review ? "feedback" : "execute", arguments:"", status:"in_progress" }
+      const fn = { type: "function_call", id:"fc_"+id, call_id:"peer"+id, name:form ? "question" : review ? "feedback" : "execute", arguments:"", status:"in_progress" }
       const args = JSON.stringify(form ? {
         questions:[{header:"Probe",question:"Continue?",options:[{label:"Yes",description:"Proceed"}]}],
       } : review ?? {code})
@@ -256,9 +243,9 @@ root=$(jq -ers '.[0].sessionID' /mnt/run)
 api() { opencode api "$@" </dev/null; }
 read_messages() { api get "/api/session/$1/message?order=asc&limit=100" > "/mnt/$1"; }
 await_messages() {
-  local deadline=$((SECONDS+55))
+  local deadline=$((SECONDS+${3:-55}))
   until read_messages "$1" && jq -e "$2" "/mnt/$1" >/dev/null; do
-    if (( SECONDS >= deadline )); then jq -c '.data[]|[.type,.finish,.text,.error]' "/mnt/$1"; exit 1; fi
+    if (( SECONDS >= deadline )); then jq -c '.data[]|[.type,.finish,.text,.error]' "/mnt/$1"; return 1; fi
     sleep .3
   done
 }
@@ -293,15 +280,24 @@ if [[ -n "$DELAY" ]]; then
   api session.prompt --param sessionID="$root" --data '{"text":"ASK_BOTH","delivery":"queue"}' >/dev/null
   await_messages "$root" 'any(.data[];.content[]?.state.content[]?.text=="INSPECTED_BOTH")'
 fi
-await_messages "$root" 'any(.data[];.metadata.source=="subagent")'
+# Allow both full rounds to finish on hosts with slow CLI startup.
+await_messages "$root" 'any(.data[];.metadata.source=="subagent")' 240 || {
+  for child in "$worker" "$reviewer"; do
+    read_messages "$child"
+    jq -c '.data[]|[.type,.finish,.text,.error,.content[]?.state.error,.content[]?.text]' "/mnt/$child"
+  done
+  exit 1
+}
 for id in "$worker" "$reviewer"; do
   read_messages "$id"
   jq -c '.data[]|[.type,.metadata.source,.finish,.text[:32],.content[]?.state.content[]?.text,.content[]?.text]' "/mnt/$id"
 done
 check_sessions
 jq -e --arg w "$worker" --arg r "$reviewer" --arg tree "$tree" '
+  any(.data[]; .metadata.teamIntroduction and
+    .text==("Worker: "+$w+"\nReviewer: "+$r+"\nWorktree: "+$tree)) and
   any(.data[]; .metadata.source=="codemode" and .metadata.state=="completed" and
-     (.text|contains($w) and contains($r) and contains($tree))) and
+     (.text|contains($w) and contains($r) and contains($tree) and (contains("team/")|not))) and
   ([.data[]|select(.metadata.source=="subagent" or .metadata.teamUpdate)] |
     length==1 and .[0].metadata.childID==$w and (.[0].text|contains("WORKER_FINAL")))' "/mnt/$root"
 revision=$(git -C "$tree" rev-parse HEAD)
@@ -320,15 +316,14 @@ jq -en --slurpfile ws "/mnt/$worker" --slurpfile rs "/mnt/$reviewer" --slurpfile
    reviewerReminders:($reviewer|reminders|length),
    final:([$root[0].data[]|select(.metadata.source=="subagent" and (.text|contains("WORKER_FINAL")))]|length),
    intermediate:([$root[0].data[]|select(.text//""|test("PREMATURE_|LINE_FINDING|INTENTIONAL_CHANGE|REVIEW_DONE_"))]|length)} as $counts |
-  if ($counts=={workerIdle:1,nativeReplies:2,rounds:2,workerReminders:2,reviewerReminders:2,final:1,intermediate:0} and
-    (all([$worker,$reviewer][];reminders|all(contains("raise_hand") and contains("complete final response")))) and
+  if ($counts=={workerIdle:1,nativeReplies:2,rounds:2,workerReminders:0,reviewerReminders:0,final:1,intermediate:0} and
     ($sent|map(.input.kind))==["request","discuss"] and ($answers|map(.input.kind))==["changes","approve"] and
     ($sent|map(.answer))==($answers|map(.answer + {replyID:.id})) and
     ($reviewer|map(select(.type=="idle")|.outcome))==["succeeded","succeeded"] and
     ($requests|map(.kind))==["request","discuss"] and
     ($requests|map(.sourceID))==($sent|map(.id)) and all($answers[];.id==.answer.sourceID) and
     ($requests|map(.round))==($answers|map(.answer.round)) and ($requests|map(.round)|unique|length)==2 and
-    all($requests[];.author==$w and .timestamp>0 and .candidate=={revision:$sha,primary:$base,message:"initial\n"}) and
+    all($requests[];(has("author")|not) and .timestamp>0 and .candidate=={revision:$sha,primary:$base,message:"initial\n"}) and
     all($answers[];.answer.author==$r and .answer.timestamp>0 and .answer.candidate==$requests[0].candidate) and
     ($answers[1].id|startswith("msg_")) and $answers[1].answer.kind=="approve" and
     $answers[0].answer.kind=="changes" and $answers[0].answer.details[0].at=="AGENTS.md:1-1" and
@@ -342,9 +337,7 @@ jq -e 'any(.data[].content[]?; .type=="tool" and (.state.content[0].text|contain
 if [[ -n "$DELAY" ]]; then
   jq -e --arg root "$root" '(.data|map(.text)|index("EARLY_QUESTION")) as $i |
     .data[$i].metadata.sessionOrigin.sessionID==$root and
-    (.data[:$i]|any(.[];.content[]?.text=="PREMATURE_REVIEWER")) and
-    (.data[$i:]|map(.content[]? | .text // .name) | index("EARLY_ANSWER: APPROVED in prose only") as $a |
-      $a!=null and $a<index("feedback"))' "/mnt/$reviewer"
+    (.data[$i:]|any(.[];.content[]?.name=="feedback"))' "/mnt/$reviewer"
   jq -e --arg root "$root" 'any(.data[];.text=="OVERSIGHT" and .metadata.sessionOrigin.sessionID==$root)' "/mnt/$reviewer"
   jq -e '[.data[]|select(.metadata.source=="subagent")][0].text|contains("OVERSIGHT_ANSWER")' "/mnt/$worker"
   jq -e 'any(.data[];.type=="assistant" and (.content[]?.text=="OVERSIGHT_ANSWER: APPROVED in prose only"))' "/mnt/$reviewer"
@@ -358,7 +351,7 @@ jq -se --arg w "$worker" --arg r "$reviewer" --arg tree "$tree" '
 jq -se 'map(select(.input[-1].content[0].text // "" | startswith("Worker assignment: ") or startswith("Independent review request:"))) |
   length >= 3 and all(.[]; (.input|tostring) | contains("LOCAL_ENGINEERING") and contains("WORKSPACE_RULES"))' /mnt/requests
 jq -se 'map(select(.input|tostring|contains("Team role: "))) |
-  length>=4 and all(.[]; ([.input[]|select(.role=="developer")]|tostring|contains("raise_hand")|not) and ([.tools[].name] | contains(["feedback","raise_hand"]) and (contains(["team_review"])|not)))' /mnt/requests
+  length>=4 and all(.[]; ([.input[]|select(.role=="developer")]|tostring|contains("raise_hand")|not) and ([.tools[].name] | contains(["feedback"]) and (contains(["raise_hand"])|not)))' /mnt/requests
 test -z "$(git -C "$tree" status --porcelain)"
 echo "Verified introduction, models, parent chain, two reviews and one worker result"
 await_messages "$root" '.data[-1].type=="idle"'
@@ -407,7 +400,7 @@ for child in "$worker" "$reviewer"; do
   await_messages "$child" 'any(.data[];.type=="compaction") and .data[-1].type=="idle"'
   api session.prompt --param sessionID="$child" --data '{"text":"POST_COMPACT","delivery":"queue"}' >/dev/null
   await_messages "$child" 'any(.data[];.text=="POST_COMPACT") and .data[-1].type=="idle"'
-  jq -e 'any(.data[];.type=="compaction" and .status=="completed") and ([.data[]|select(.metadata.teamReminder)]|length==2)' "/mnt/$child"
+  jq -e 'any(.data[];.type=="compaction" and .status=="completed") and ([.data[]|select(.metadata.teamReminder)]|length==0)' "/mnt/$child"
 done
 jq -se '[.[]|select(.input|tostring|contains("POST_COMPACT") and contains("SCRIPTED_SUMMARY"))|.input[]|select(.role=="developer")|tostring|
   select(contains("Verify base."))|capture("Team role: (?<role>worker|reviewer)").role]|unique==["reviewer","worker"]' /mnt/requests
@@ -420,45 +413,39 @@ jq -se 'map([.input[]|select(.role=="developer")]|tostring) |
   role("worker"; "WORKER_RULES"; "REVIEWER_RULES") and
   role("reviewer"; "REVIEWER_RULES"; "WORKER_RULES")' /mnt/requests
 echo "Verified isolated role prompts and objectives through restart and compaction"
-# A reviewer blocker leaves the worker responsible. Both can escalate dirty.
+# Both children can finish with only a final explanation on a dirty checkout.
 mv "$tree/AGENTS.md" /mnt/saved-edit
 git -C "$tree" restore AGENTS.md
 ln -s "$tree" /mnt/checkout
 api session.prompt --param sessionID="$worker" --data '{"text":"BLOCKED_PROBE","delivery":"queue"}' >/dev/null
-await_messages "$worker" 'any(.data[].content[]?;.name=="raise_hand" and .state.status=="completed")'
-test -f "$tree/dirty"
-api session.prompt --param sessionID="$worker" --data '{"text":"NEW_INSTRUCTION","delivery":"queue"}' >/dev/null
 await_messages "$root" 'any(.data[];.text//""|contains("WORKER_EXPLANATION"))'
+test -f "$tree/dirty"
 read_messages "$worker"
 read_messages "$reviewer"
-jq -e 'any(.data[].content[]?;.name=="raise_hand" and .state.input.reason=="review blocked" and .state.status=="completed" and
-    (.state.content[0].text|fromjson|.message|contains("may finish this execution"))) and
-  ([.data[]|select(.metadata.teamReminder)]|length==2)' "/mnt/$reviewer"
+jq -e 'all(.data[];.metadata.teamReminder==null) and .data[-1].outcome=="succeeded" and
+  any(.data[].content[]?;.text=="REVIEWER_EXPLANATION")' "/mnt/$reviewer"
 jq -e --slurpfile reviewer "/mnt/$reviewer" '
-  ([$reviewer[0].data[].content[]?|select(.name=="raise_hand")|.state.content[0].text|fromjson][0].round) as $round |
-  ($round|length)>0 and (tostring|contains("review blocked")|not) and
+  ([$reviewer[0].data[]|select(.type=="user" and (.text|startswith("Independent review request: ")))|
+    .text|ltrimstr("Independent review request: ")|fromjson][-1].round) as $round |
+  ($round|length)>0 and
   ((.data|map(.text)|index("BLOCKED_PROBE")) as $i | .data[$i:] |
   ([.[]|select(.type=="idle")]|length==1) and
-  ([.[]|select(.metadata.teamReminder)]|length==2) and
+  all(.[];.metadata.teamReminder==null) and
   ([.[]|select(.metadata.source=="subagent")]|length==1 and (.[0].text|contains("REVIEWER_EXPLANATION"))) and
-  ([.[].content[]?|select(.name=="feedback")|.state.content[0].text|fromjson]==[{kind:"unapproved",round:$round}]) and
-  ([.[].content[]?|select(.name=="raise_hand" and .state.status=="completed")|.state.input.reason]==["first reason","second reason"]))' "/mnt/$worker"
-jq -e 'all(.data[];.text//""|test("FIRST_EXPLANATION|REVIEWER_EXPLANATION|STOP_WITHOUT_APPROVAL|first reason|second reason")|not)' "/mnt/$root"
+  ([.[].content[]?|select(.name=="feedback")|.state.content[0].text|fromjson]==[{kind:"unapproved",round:$round}]))' "/mnt/$worker"
 mv /mnt/saved-edit "$tree/AGENTS.md"
-echo "Verified reviewer hand=1, worker hands=2, worker reminders=2 and native final explanations"
-# The parent instructs this same worker again after the hand and idle.
+echo "Verified native blocker replies without reminders or approval"
 api session.prompt --param sessionID="$root" --data '{"text":"FOLLOW_UP_WORK","delivery":"queue"}' >/dev/null
 await_messages "$root" 'any(.data[];.metadata.source=="subagent" and (.text|contains("FOLLOW_UP_EXPLANATION")))'
 read_messages "$worker"
-jq -e --arg root "$root" '(.data|map(.text)|index("AFTER_HAND_IDLE")) as $i |
+jq -e --arg root "$root" '(.data|map(.text)|index("AFTER_BLOCKER")) as $i |
   .data[$i].metadata.sessionOrigin.sessionID==$root and (.data[:$i]|map(select(.type!="system"))|last.type=="idle") and
   (.data[$i:] |
-    ([.[]|select(.metadata.teamReminder)]|length==1) and
-    ([.[].content[]?|select(.type=="tool")|.name]==["raise_hand"]) and
-    any(.[].content[]?;.text=="FOLLOW_UP_PREMATURE") and
+    all(.[];.metadata.teamReminder==null) and
+    ([.[].content[]?|select(.type=="tool")]|length==0) and
     .[-1].type=="idle")' "/mnt/$worker"
 jq -e '[.data[]|select(.metadata.source=="subagent" and (.text|contains("FOLLOW_UP_EXPLANATION")))]|length==1' "/mnt/$root"
-echo "Verified one reminder on a new parent instruction after idle, without resubmission"
+echo "Verified new parent instruction after idle without reminders or resubmission"
 # Trigger actual ask rules and forms on both IDs. Count every root message
 # mentioning each ID, including any native notice. Forms stay pending until teardown.
 for kind in permission form; do
