@@ -30,19 +30,49 @@ review those changes.
 
 ## Review and oversight
 
-The [worker](../src/agents/worker.md) uses the direct `team_review` tool in the
-foreground with a distinct short request ID per round and supporting evidence.
-The tool waits up to 30 minutes for the reviewer. It runs outside Code Mode,
-so the two-minute script background threshold does not apply. Use a clean
-checkout at primary or one commit directly on primary. The tool records the objective, evidence, current primary and
-exact Git candidate including the message in the [reviewer](../src/agents/reviewer.md)
-prompt. It checks the answer in that prompt's turn and rechecks Git.
-OpenCode delivers the last reply to the parent at idle. The tool returns
-receipt IDs; when a queued question displaced the reviewer's decision, the
-tool supplies the missing text. Check the actual reply for explicit approval
-of this revision and message or verification of the unchanged revision.
-Tool status alone proves neither. Recheck clean status, HEAD and primary;
-obtain fresh review after any revision or primary change.
+The [worker](../src/agents/worker.md) and [reviewer](../src/agents/reviewer.md)
+share two direct tools. Their role and objective are supplied in model context
+even after compaction. A typical exchange:
+
+```json
+{"kind":"request","details":[{"body":"Storefront tests passed; screenshots simulated."}]}
+{"kind":"changes","details":[{"at":"src/cart.ts:12-16","body":"Can a keyboard still select this size?"}]}
+{"kind":"discuss","details":[{"to":"detail_ID","body":"The disabled attribute covers keyboard input too."}]}
+{"kind":"approve"}
+```
+
+Call `feedback` with one object at a time. Workers request or discuss;
+reviewers request changes, discuss or approve. Only request and approve can
+omit details. Each detail gets an ID. Use a nonblank body alone, with `to`
+(a prior detail ID from this pair), or with `at` (regular file in the submitted
+Git tree, optionally followed by `:line` or `:start-end`, one-based and
+inclusive). Line references include the committed excerpt. Discuss the same
+revision as needed. Submit a new request after edits.
+
+Each worker call starts a fresh round in the assigned reviewer session and
+waits in the foreground for up to 30 minutes, outside Code Mode. The reviewer
+call returns immediately. Its retained tool result is the structured answer;
+the worker receives it once with the reviewer's assistant message ID (`replyID`).
+OpenCode independently delivers the last ordinary reply at idle, which may
+answer queued oversight. Only a successful `approve` call in the request's
+turn explicitly approves that exact clean commit and full message directly
+on current primary, or verifies the exact unchanged revision. Check the
+round, candidate, author and source message IDs in both histories, successful
+execution and clean Git state. Obtain fresh approval after changes.
+
+OpenCode's experimental idle hook reminds either engineer on each premature
+stop while review is owed. It leaves standalone oversight and work before
+submission alone. It skips synthetic-only wakes and waits until a pending
+review has ended before reminding the worker to submit again.
+
+`raise_hand({reason})` retains a nonblank reason in the caller's tool input
+even on a dirty checkout. The receipt allows that caller to finish this
+execution. The exemption expires at idle or the next delivered instruction.
+The immediate parent receives the caller's final explanation natively. For
+a reviewer blocker the worker's feedback result contains only the round and
+`unapproved` status. The worker remains responsible for follow-up. A new
+instruction in the same worker session brings back reminders for unresolved
+review, even before another submission.
 
 The root receives the worker's final result. Pending permissions and forms
 on either child are signaled separately; inspect the original request by ID.
@@ -55,7 +85,8 @@ return await tools.opencode.session.prompt({sessionID: reviewer, text: "Which ch
 Inspect either session directly in OpenCode or use `opencode api get
 /api/session/ID` and `opencode api get '/api/session/ID/message?order=asc&limit=100'`
 (follow cursors). Read oversight answers in the addressed history. The
-reviewer's parent remains the worker; oversight does not issue a receipt.
+reviewer's parent remains the worker. A queued question may arrive before
+or after feedback. It neither closes the outstanding round nor issues a decision.
 
 ## Recovery
 
@@ -78,10 +109,8 @@ leave unverified files. Stop for owner inspection on any mismatch, legacy
 peer team or unverified checkout.
 
 A review timeout leaves the reviewer intact. Inspect both sessions under
-the original IDs. Ask the same worker to recover using the identical request
-ID and evidence; it checks retained and queued prompts before sending.
-If the reviewer turn itself was interrupted, failed, empty or malformed,
-resolve the cause and use a new request ID once the reviewer is idle.
-A changed candidate, primary or evidence needs a new request ID. Never
-infer approval from silence, a failed turn or an unrelated answer. If still
-blocked, report the IDs, evidence and specific blocker to the owner.
+the original IDs. After an interrupted wait, failed execution or missing
+answer, resolve the cause and start a fresh explicit round once reviewer
+execution has ended. There is no automatic replay. Never infer approval
+from silence, a failed turn or an unrelated answer. If still blocked,
+report the IDs, evidence and specific blocker to the owner.

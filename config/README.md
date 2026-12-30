@@ -2,13 +2,15 @@
 
 ## Upgrade
 
-### Between peer and nested teams
+### Changing review protocols
 
 Before upgrading **or rolling back**, pause new work, drain every active
 team and background call on its original version, resolve permissions and
 forms, and close workspace clients. Back up sessions, ignored identity
 records, projects, settings and matching source together. Never run both
-versions together. Existing peer teams have no native parents; there is no
+versions together. Structured review uses new assignment text and retained
+tool calls; finish earlier nested reviews on their original version.
+Existing peer teams have no native parents; there is no
 in-place migration. Keep their history and worktrees. If work remains, stay
 on or restore the matching version and finish there. Deleting a parent
 recursively deletes descendants. See [recovery](../objectives/README.md#recovery).
@@ -116,7 +118,8 @@ Run `./src/tests/team` and `DELAY=1 ./src/tests/team` from the repository root f
 user, PID, mount and network namespaces. The probe creates its own home,
 service and projects, uses a local scripted provider with two model IDs and
 stubs Jev responses. It checks discovery before adding a project, Code Mode
-calls, two native review rounds, delayed oversight, denied reviewer edits,
+calls, two structured rounds, delayed oversight, denied reviewer edits,
+manual compaction, repeated idle reminders, escalation and new instructions,
 permissions and forms on both children, message counts, notification authority,
 retry, restart with the old plugin entry, refs, template edits and unchanged Git
 configuration. It doesn't test credentials, real model judgment or live

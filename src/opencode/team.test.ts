@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { digest } from "../objectives/evaluate"
 import { authorize, pages, teamKey, type Message, type Session, type Sessions } from "./client"
 import { delegation } from "./delegate"
-import { answer, review } from "./review"
+import { review } from "./review"
 import { forwarding } from "./forward"
 
 const origin = "ses_root"
@@ -257,92 +257,260 @@ async function reviewed() {
   git("commit", "-qm", "test change")
   const revision = git("rev-parse", "HEAD")
   const messages = f.log.get(reviewer)!
-  const request = { requestID: "round1", evidence: "bun test" }
-  const tool = (timeout?: number) => review(f.workspace, f.api, async directory => ({
+  const request = { kind: "request" }
+  const tool = (timeout = 3000) => review(f.workspace, f.api, async directory => ({
     location: { directory },
     data: [sessionID, reviewer].map(id => ({
       ...f.sessions.get(id)!.model!, enabled: true, capabilities: { tools: true }, variants: [], status: "active",
     })),
   }), f.io, timeout)
-  function finish() {
-    const reply = { type: "assistant", id: "decision", finish: "stop", agent: "build",
-      model: f.sessions.get(reviewer)!.model, time: { completed: 1 },
-      content: [{ type: "text", text: `APPROVED round1 ${revision}\nApproved test change` }] }
-    messages.push(reply, idle)
-    f.log.get(sessionID)!.push({ ...synthetic, text: reply.content[0].text, time: { created: 2 },
+  const pair = tool()
+  const invocation = { ...call, codemode: false, sessionID }
+  const peer = { ...invocation, sessionID: reviewer }
+  const model = f.sessions.get(reviewer)!.model
+  function reply(text = "Review finished"): Message {
+    return { type: "assistant", id: crypto.randomUUID(), finish: "stop", agent: "build",
+      model, time: { completed: Date.now() }, content: [{ type: "text", text }] }
+  }
+  async function respond(input: Parameters<typeof pair.feedback.execute>[0] = { kind: "approve" }) {
+    const message = reply()
+    const { content } = await pair.feedback.execute(input, { ...peer, messageID: message.id })
+    const action = { ...message, finish: "tool-calls", content: [
+      { type: "tool", name: "feedback", state: { status: "completed", input, content: [{ text: content }] } },
+    ] }
+    messages.push(action)
+    return action
+  }
+  function finish(text = "Review finished") {
+    messages.push(reply(text), idle)
+    f.log.get(sessionID)!.push({ ...synthetic, text, time: { created: Date.now() },
       metadata: { source: "subagent", childID: reviewer, state: "completed" } })
   }
-  return { ...f, messages, tool, reviewer, request, finish, invocation: { ...call, codemode: false, sessionID } }
+  f.api.wait = async () => { await respond(); finish() }
+  const submit = async (data: Parameters<typeof pair.feedback.execute>[0] = request) =>
+    JSON.parse((await pair.feedback.execute(data, invocation)).content)
+  return { ...f, gitTree: git, revision, messages, tool, pair, reviewer, request, finish, invocation, peer, reply, respond, submit }
 }
 
-test("worker-only review, concurrent request, interrupted wait, retained retry and stale primary", async () => {
+test("direct roles, standalone oversight and hand authority even on dirty tree", async () => {
   const f = await reviewed()
-  const tool = f.tool()
-  for (const sessionID of [origin, f.reviewer])
-    await expect(tool.execute(f.request, { ...f.invocation, sessionID })).rejects.toThrow()
-  expect(tool.options.codemode).toBeFalse()
-  await expect(tool.execute(f.request, { ...f.invocation, codemode: true })).rejects.toThrow("direct worker")
+  const { feedback, hand } = f.pair
+  for (const t of [feedback, hand]) expect(t.options.codemode).toBeFalse()
+  for (const c of [call, { ...f.invocation, sessionID: origin }, { ...f.invocation, codemode: true },
+      { ...f.invocation, automation: {} }]) {
+    await expect(feedback.execute(f.request, c)).rejects.toThrow()
+    await expect(hand.execute({ reason: "help" }, c)).rejects.toThrow()
+  }
+  for (const kind of ["approve", "changes", "other"]) await expect(f.submit({ kind })).rejects.toThrow("role")
+  await expect(feedback.execute(f.request, f.peer)).rejects.toThrow("role")
+  f.messages.push(owner)
+  await expect(f.respond()).rejects.toThrow("unanswered")
+  writeFileSync(join(f.tree, "tracked"), "dirty")
+  await expect(f.submit()).rejects.toThrow("Dirty")
+  for (const c of [f.invocation, f.peer]) {
+    await f.pair.idle(c)
+    await expect(hand.execute({ reason: " " }, c)).rejects.toThrow()
+    const value = JSON.parse((await hand.execute({ reason: "blocked" }, c)).content)
+    expect(value.author).toBe(c.sessionID)
+    expect(value.message).toContain("may finish this execution")
+    expect(value).not.toHaveProperty("reason")
+    expect(value.timestamp).toBeGreaterThan(0)
+  }
+  expect(f.notices).toHaveLength(1)
+  expect(f.prompts).toHaveLength(1)
+})
+
+test("queued oversight before an answer leaves feedback owed and permits a decision or blocker", async () => {
+  const f = await reviewed()
+  const question = { ...owner, text: "Which checks ran?", metadata: { sessionOrigin: { sessionID: origin } } }
+  for (const kind of ["changes", "approve", "unapproved"]) {
+    f.api.wait = async () => {
+      f.messages.push(f.reply("Still reviewing"), question, f.reply("APPROVED in prose only"))
+      const before = f.notices.length
+      await f.pair.idle(f.peer)
+      expect(f.notices).toHaveLength(before + 1)
+      if (kind === "unapproved") {
+        const message = f.reply()
+        const input = { reason: "needs owner" }
+        const { content } = await f.pair.hand.execute(input, { ...f.peer, messageID: message.id })
+        f.messages.push({ ...message, finish: "tool-calls", content: [
+          { type: "tool", name: "raise_hand", state: { status: "completed", input, content: [{ text: content }] } },
+        ] })
+      } else {
+        await f.respond({ kind, details: [{ body: "checked" }] })
+        await expect(f.respond()).rejects.toThrow("unanswered")
+      }
+      await f.pair.idle(f.peer)
+      expect(f.notices).toHaveLength(before + 1)
+      f.finish()
+    }
+    const answer = await f.submit()
+    expect(answer.kind).toBe(kind)
+    if (kind === "unapproved") {
+      const sent = f.messages.findLast(m => m.text?.startsWith("Independent review request:"))!
+      expect(answer).toEqual({ kind, round: JSON.parse(sent.text!.split("request: ")[1]).round })
+      expect(JSON.stringify(f.log.get(f.invocation.sessionID))).not.toContain("needs owner")
+    } else expect(answer.replyID).toBe(answer.sourceID)
+  }
+})
+
+test("validates details in submitted tree and retained threads; resubmits after edits", async () => {
+  const f = await reviewed()
+  const body = "finding"
+  const discuss = { kind: "discuss" }
+  for (const data of [discuss, { ...discuss, details: [] }, ...[
+    { body: "" }, { body, to: "other-team" }, { body, at: "tracked", to: "other" },
+    ...["missing", "tracked:0", "tracked:2", "tracked:1-0", "tracked:1-2", "../tracked", ".git", "*",
+      "tracked:1x", "/tracked", "tracked:1:1"].map(at => ({ body, at })),
+  ].map(d => ({ ...discuss, details: [d] }))]) await expect(f.submit(data)).rejects.toThrow()
+  expect(f.prompts).toHaveLength(1)
+  f.api.wait = async () => {
+    for (const kind of ["changes", "discuss"]) await expect(f.respond({ kind })).rejects.toThrow("Details")
+    const sent = JSON.parse(f.messages[0].text!.split("request: ")[1])
+    expect(sent.details[1].excerpt).toBe("1: template")
+    await f.respond({ kind: "changes", details: [{ body, to: sent.details[0].id }] })
+    await expect(f.respond()).rejects.toThrow("unanswered")
+    f.finish()
+  }
+  const first = await f.submit({ kind: "request", details: [{ body }, { at: "tracked:1", body }] })
+  expect(first.kind).toBe("changes")
+  const detail = first.details[0]
+  expect(detail.id).not.toBe(detail.to)
+  f.api.wait = async () => {
+    await f.respond({ ...discuss, details: [{ body, at: "tracked" }] })
+    f.finish()
+  }
+  const second = await f.submit({ ...discuss, details: [{ body, to: detail.id }] })
+  expect(second.kind).toBe("discuss")
+  expect(second.candidate).toEqual(first.candidate)
+  writeFileSync(join(f.tree, "tracked"), "first\nsecond\nthird\n")
+  f.gitTree("commit", "-qam", "revised\n\nmessage body", "--amend")
+  f.api.wait = async () => {
+    await f.respond({ kind: "approve", details: [{ at: "tracked:2-3", body: "fixed" }] })
+    f.finish()
+  }
+  const approved = await f.submit()
+  expect(approved.kind).toBe("approve")
+  expect(approved.candidate).toEqual({ revision: f.gitTree("rev-parse", "HEAD"), primary: f.base,
+    message: "revised\n\nmessage body\n" })
+  expect(approved.details[0].excerpt).toBe("2: second\n3: third")
+  expect(approved.candidate.revision).not.toBe(first.candidate.revision)
+  f.gitTree("reset", "--hard", f.base)
+  f.api.wait = async () => { await f.respond(); f.finish() }
+  expect((await f.submit()).candidate).toEqual({ primary: f.base, revision: f.base, unchanged: true })
+})
+
+test("an unresolved submission survives a worker hand and idle, but synthetic wakes stay quiet", async () => {
+  const f = await reviewed()
+  const { sessionID, messageID } = f.invocation
+  const worker = f.log.get(sessionID)!
+  const model = f.sessions.get(sessionID)!.model
+  const check = () => f.tool().idle(f.invocation)
+  await check()
+  expect(f.notices).toHaveLength(1) // introduction only
+  f.api.wait = async () => {
+    await f.respond({ kind: "changes", details: [{ body: "repair" }] })
+    f.finish()
+  }
+  const answer = await f.submit()
+  worker.push({ ...f.reply(), id: messageID, model, finish: "tool-calls", content: [
+    { type: "tool", name: "feedback", state: { status: "completed", input: f.request,
+      content: [{ text: JSON.stringify(answer) }] } },
+  ] })
+  const input = { reason: "local diagnosis" }
+  const message = f.reply()
+  const receipt = await f.pair.hand.execute(input, { ...f.invocation, messageID: message.id })
+  worker.push({ ...message, model, finish: "tool-calls", content: [
+    { type: "tool", name: "raise_hand", state: { status: "completed", input, content: [{ text: receipt.content }] } },
+  ] })
+  await check()
+  worker.push(idle, synthetic)
+  await check()
+  expect(f.notices).toHaveLength(1)
+  worker.push(idle, { ...owner, text: "Continue the assignment" })
+  await check()
+  expect(f.notices).toHaveLength(2)
+  expect(f.notices.at(-1)?.metadata.teamReminder).toBe("worker")
+  expect(f.prompts).toHaveLength(2)
+})
+
+test("interruption and timeout leave no replay; explicit new round after reviewer ends", async () => {
+  const f = await reviewed()
   const controller = new AbortController()
-  const waitForReviewer = f.api.wait
+  const normal = f.api.wait
   f.api.wait = async ({ sessionID }) => {
     expect(sessionID).toBe(f.reviewer)
     controller.abort()
   }
-  const wait = tool.execute(f.request, { ...f.invocation, signal: controller.signal })
-  await expect(tool.execute(f.request, f.invocation)).rejects.toThrow("already running")
+  const wait = f.pair.feedback.execute(f.request, { ...f.invocation, signal: controller.signal })
+  await expect(f.submit()).rejects.toThrow("already running")
   await expect(wait).rejects.toThrow("interrupted")
+  await expect(f.submit()).rejects.toThrow("pending")
   expect(f.messages).toHaveLength(1)
+  f.log.get(f.invocation.sessionID)!.push({ ...step, id: f.invocation.messageID, content: [
+    { type: "tool", name: "feedback", state: { status: "error", input: f.request } },
+  ] })
+  await f.pair.idle(f.invocation)
+  expect(f.notices).toHaveLength(1)
+  f.messages.push({ ...idle, outcome: "interrupted" })
+  await f.pair.idle(f.invocation)
+  expect(f.notices).toHaveLength(2)
   const blocked = Promise.withResolvers<void>()
   f.api.wait = () => blocked.promise
-  await expect(f.tool(250).execute(f.request, f.invocation)).rejects.toThrow("timed out")
+  await expect(f.tool(500).feedback.execute(f.request, f.invocation)).rejects.toThrow("timed out")
+  await f.pair.idle(f.invocation)
+  expect(f.notices).toHaveLength(2)
   blocked.resolve()
-  f.api.wait = waitForReviewer
   f.finish()
-  expect((await f.tool().execute(f.request, f.invocation)).output.replyID).toBe("decision")
-  await expect(tool.execute({ ...f.request, evidence: "changed" }, f.invocation)).rejects.toThrow("mismatch")
-  f.git("commit", "--allow-empty", "-qm", "advance")
-  await expect(tool.execute(f.request, f.invocation)).rejects.toThrow("primary")
-  expect(f.prompts).toEqual([f.invocation.sessionID, f.reviewer])
+  await f.pair.idle(f.invocation)
+  expect(f.notices).toHaveLength(3)
+  f.api.wait = normal
+  expect((await f.submit()).kind).toBe("approve")
+  expect(new Set(f.messages.filter(m => m.type === "user").map(m => m.id)).size).toBe(3)
 })
 
-test("staged revert, missing native result and unrelated notices leave the same request unresolved", async () => {
+test("failed, interrupted, prose, wrong attribution, conflicting candidate and unrelated answers fail closed", async () => {
   const f = await reviewed()
-  const w = f.sessions.get(f.invocation.sessionID)!
-  const prompt = f.api.prompt
-  f.api.prompt = async p => {
-    const sent = await prompt(p)
-    f.finish()
-    f.log.get(w.id)!.pop()
-    w.revert = {}
-    return sent
+  for (const fault of ["failed", "interrupted", "prose", "model", "agent", "error", "retry", "message", "oversight", "tool"]) {
+    f.api.wait = async () => {
+      if (fault === "oversight") f.messages.push(owner)
+      else if (fault !== "prose") {
+        const action: Message = await f.respond()
+        if (fault === "model") action.model = undefined
+        if (fault === "agent") action.agent = "other"
+        if (fault === "error" || fault === "retry") action[fault] = {}
+        if (fault === "message") {
+          const output = action.content![0].state!.content![0]
+          output.text = output.text!.replace("test change", "wrong")
+        }
+        if (fault === "tool") action.content![0].state!.status = "error"
+      }
+      f.finish(`APPROVED ${f.revision}`)
+      if (["failed", "interrupted"].includes(fault)) f.messages[f.messages.length - 1] = { ...idle, outcome: fault }
+    }
+    await expect(f.submit()).rejects.toThrow(/failed|feedback/)
   }
-  await expect(f.tool().execute(f.request, f.invocation)).rejects.toThrow("revert")
-  delete w.revert
-  const notice = { ...synthetic, time: { created: 2 }, text: "Unrelated oversight",
-    metadata: { source: "subagent", childID: f.reviewer, state: "completed" } }
-  f.log.get(w.id)!.push(notice)
-  await expect(f.tool(400).execute(f.request, f.invocation)).rejects.toThrow("timed out")
-  notice.text = f.messages[1].content![0].text
-  const receipt = await f.tool().execute(f.request, f.invocation)
-  expect(receipt.output.text).toBeUndefined()
-  expect(f.messages.filter(m => m.type === "user")).toHaveLength(1)
-  expect(f.prompts).toEqual([w.id, f.reviewer])
 })
 
-test("a reviewer shell write invalidates an otherwise successful reply", async () => {
+test("staged revert, missing native result, dirty tree, changed revision or primary invalidate approval", async () => {
   const f = await reviewed()
-  const prompt = f.api.prompt
-  f.api.prompt = async p => {
-    const sent = await prompt(p)
-    f.run("sh", "-c", 'echo dirty > "$1/tracked"', "reviewer", f.tree)
-    f.finish()
-    return sent
-  }
-  await expect(f.tool().execute(f.request, f.invocation)).rejects.toThrow("Dirty team checkout")
-  expect(f.prompts).toEqual([f.invocation.sessionID, f.reviewer])
+  const worker = f.sessions.get(f.invocation.sessionID)!
+  const normal = f.api.wait
+  f.api.wait = async p => { await normal(p); worker.revert = {} }
+  await expect(f.submit()).rejects.toThrow("revert")
+  delete worker.revert
+  f.api.wait = async p => { await normal(p); f.log.get(worker.id)!.at(-1)!.text = "Unrelated oversight" }
+  await expect(f.tool(600).feedback.execute(f.request, f.invocation)).rejects.toThrow("timed out")
+  f.api.wait = async p => { await normal(p); writeFileSync(join(f.tree, "tracked"), "dirty") }
+  await expect(f.submit()).rejects.toThrow("Dirty")
+  f.gitTree("restore", "tracked")
+  f.api.wait = async p => { await normal(p); f.gitTree("commit", "--amend", "-qm", "changed") }
+  await expect(f.submit()).rejects.toThrow("Stale")
+  f.api.wait = async p => { await normal(p); f.git("commit", "--allow-empty", "-qm", "advance") }
+  await expect(f.submit()).rejects.toThrow("primary")
 })
 
-test("queued request survives lost response without resending; stale primary during review fails", async () => {
+test("queued request survives lost response without automatic resubmission", async () => {
   const f = await reviewed()
   const prompt = f.api.prompt
   f.api.prompt = async p => {
@@ -351,18 +519,8 @@ test("queued request survives lost response without resending; stale primary dur
     f.io.pending = async id => id === f.reviewer ? [sent] : []
     throw Error("response lost")
   }
-  await expect(f.tool().execute(f.request, f.invocation)).rejects.toThrow("response lost")
-  const pending = f.io.pending
-  f.io.pending = async id => {
-    const inbox = await pending(id)
-    if (id === f.reviewer) {
-      f.messages.push(...inbox)
-      f.finish()
-      f.git("commit", "--allow-empty", "-qm", "advance")
-    }
-    return inbox
-  }
-  await expect(f.tool().execute(f.request, f.invocation)).rejects.toThrow("primary")
+  await expect(f.submit()).rejects.toThrow("response lost")
+  await expect(f.submit()).rejects.toThrow("pending")
   expect(f.prompts).toHaveLength(2)
 })
 
@@ -373,28 +531,6 @@ test("pagination preserves prompt boundaries and detects repeated cursors", asyn
     return { data: records.slice(start, start + 1), cursor: { next: String(start + 1) } }
   })).toEqual(records)
   await expect(pages(async () => ({ data: records, cursor: { next: "same" } }))).rejects.toThrow("cursor")
-})
-
-test("failed, empty, wrong model, unrelated, superseded and missing answers cannot satisfy a request", () => {
-  const model = { providerID: "test", id: "review" }
-  const reply = { ...step, model, agent: "build", finish: "stop", time: { completed: 1 },
-    content: [{ type: "text", text: "answer" }] }
-  const read = (...records: Message[]) => answer([owner, ...records], owner.id, model)
-  expect(read(reply)).toBeUndefined()
-  const streaming = { ...reply, finish: undefined, time: {} }
-  expect(read(streaming, idle)).toBeUndefined()
-  expect(read(reply, { ...owner, id: "oversight" }, streaming, idle)).toBeUndefined()
-  for (const type of ["synthetic", "compaction", "skill", "system"]) {
-    const tool = { ...step, finish: "tool-calls", content: [{ type: "tool" }] }
-    expect(read(tool, { ...synthetic, type }, reply, idle)?.reply).toEqual(reply)
-  }
-  for (const patch of [{ error: {} }, { retry: {} }, { content: [] }, { finish: "error" }, { model: undefined }])
-    expect(() => read({ ...reply, ...patch }, idle)).toThrow()
-  expect(() => read(reply, { ...idle, outcome: "failed" })).toThrow()
-  expect(() => read({ ...owner, id: "oversight" }, reply, idle)).toThrow()
-  expect(() => read(reply, idle, { ...owner, text: "Independent review request: two" })).toThrow()
-  expect(read(reply, idle, { ...owner, id: "later" }, { ...reply, id: "other" }, idle)?.reply.id).toBe(step.id)
-  expect(read(reply, { ...owner, id: "oversight" }, { ...reply, id: "other" }, idle)?.reply.id).toBe(step.id)
 })
 
 test("manual upgrade preserves legacy state, unrelated hooks, ignored config and projects", async () => {

@@ -3,7 +3,8 @@
 Start OpenCode in this workspace and discuss the result you want. On your
 explicit direction the orchestrator can commission a worker and independent
 reviewer. The worker is a child of the orchestrator and the reviewer a child of
-the worker. They share a fresh Git worktree. The worker's final results come
+the worker. They share a fresh Git worktree. They discuss code locations and resolve findings
+in their sessions. The worker's final results come
 back to the original conversation. You and the orchestrator decide what to
 do with the result. The branch, worktree and both sessions remain available.
 

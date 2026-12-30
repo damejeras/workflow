@@ -67,6 +67,19 @@ export async function project(root: string, repository: string, team: string) {
   const worktree = join(folder, "team-" + team)
   return {
     main, branch, worktree,
+    async excerpt(revision: string, at: string) {
+      const match = /^([^:\x00-\x1f]+)(?::([1-9]\d*)(?:-([1-9]\d*))?)?$/.exec(at)
+      ensure(match && match[1].split("/").every(p => p && p !== "." && p !== ".."), "Invalid location")
+      const [, path, start, end = start] = match
+      const entry = await git(worktree, "ls-tree", "-z", revision, "--", ":(literal)" + path)
+      const blob = /^100(?:644|755) blob ([a-f0-9]+)\t/.exec(entry)
+      ensure(blob && entry.slice(blob[0].length) === path + "\0", "Expected a submitted file")
+      if (!start) return
+      const lines = (await git(worktree, "cat-file", "blob", blob[1])).split("\n")
+      const size = await git(worktree, "cat-file", "-s", blob[1])
+      ensure(size !== "0" && +start <= +end && +end <= lines.length, "Invalid line range")
+      return lines.slice(+start - 1, +end).map((line, i) => (+start + i) + ": " + line).join("\n")
+    },
     async candidate() {
       const primary = await check()
       const revision = await git(worktree, "rev-parse", "HEAD")

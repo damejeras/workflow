@@ -17,7 +17,10 @@ export type Message = {
   id: string; type: string; text?: string; metadata?: Record<string, unknown>
   location?: { directory: string }; previous?: { location: { directory: string } }; model?: Model; agent?: string
   payload?: { text?: string; metadata?: Record<string, unknown> }; finish?: string; outcome?: string; retry?: unknown
-  time?: { created?: number; completed?: number }; error?: unknown; content?: { type: string; text?: string }[]
+  time?: { created?: number; completed?: number }; error?: unknown; content?: {
+    type: string; text?: string; name?: string
+    state?: { status: string; input?: Record<string, unknown>; content?: { text?: string }[] }
+  }[]
 }
 type Page<T> = { data: T[]; cursor: { next?: string | null } }
 type Notice = {
