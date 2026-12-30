@@ -11,7 +11,7 @@ export type Assignment = Team & {
 export type Session = {
   id: string; parentID?: string; fork?: unknown; time: { archived?: number }
   revert?: unknown; permissions?: unknown[]; agent?: string; model?: Model; location: { directory: string }
-  metadata?: { workflow?: unknown; team?: Assignment }
+  metadata?: { team?: Assignment }
 }
 export type Message = {
   id: string; type: string; text?: string; metadata?: Record<string, unknown>
@@ -36,11 +36,6 @@ export type Sessions = {
   prompt(input: { sessionID: string; id: string; text: string; delivery: "queue" }): Promise<Message & { sessionID: string }>
   synthetic(input: Notice): Promise<unknown>
   list(input: { order?: "asc"; limit: number; cursor?: string }): Promise<Page<Session>>
-}
-
-export function eligible(s: Session, id: string, root: string) {
-  return s.id === id && /^ses_[\w-]+$/.test(id) && s.location.directory === root &&
-    !s.revert && !s.parentID && !s.fork && s.time.archived == null && !s.metadata?.workflow && !s.metadata?.team
 }
 
 export function teamKey(workspace: string, origin: string, repository: string, objectiveHash: string) {
@@ -82,19 +77,3 @@ export async function request(path: string) {
 export const history = (id: string) => pages<Message>(cursor =>
   get(id, "message?limit=100&" + (cursor ? "cursor=" + encodeURIComponent(cursor) : "order=asc")))
 export const pending = async (id: string, path = "inbox"): Promise<Message[]> => (await get(id, path)).data
-
-export function authorize(messages: Message[], messageID: string, inbox: Message[]) {
-  const index = messages.findIndex(m => m.id === messageID && m.type === "assistant")
-  if (index < 0 || inbox.length) throw new Error("Cannot establish a direct owner turn")
-  // The session's selected agent can change while a background call is queued.
-  if (messages[index].agent !== "orchestrator") throw new Error("Only the orchestrator can delegate")
-  const start = messages.slice(0, index).findLastIndex(m => m.type === "idle") + 1
-  // A background script may run after idle. Never move the authority
-  // boundary forward to a more recent user prompt or past a queued notice.
-  const turn = messages.slice(start).filter(m => m.type !== "idle")
-  const users = messages.slice(start, index).filter(m => m.type === "user")
-  if (users.length !== 1 || turn.filter(m => m.type === "user").length !== 1 ||
-      users.some(m => !m.text?.trim() || Object.keys(m.metadata ?? {}).length) ||
-      turn.some(m => m.type !== "assistant" && m.type !== "user"))
-    throw new Error("Delegate only from an unmixed owner turn")
-}

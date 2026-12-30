@@ -2,12 +2,13 @@ import { join } from "node:path"
 import { digest } from "../objectives/evaluate"
 import { project } from "../project"
 import { settings } from "../settings"
-import { eligible, history, members, pending, teamKey, type Assignment, type Message, type Model, type Sessions } from "./client"
-import { assignment, models, receipt, reservation, sameModel, send, shape, verify, type Call, type Catalog } from "./delegate"
+import { history, members, pending, teamKey, type Assignment, type Message, type Model, type Sessions } from "./client"
+import { assignment, models, receipt, reservation, sameModel, send, shape, verify, type Catalog } from "./delegate"
 
 type Checkout = Awaited<ReturnType<typeof project>>
 type Candidate = Awaited<ReturnType<Checkout["candidate"]>>
 type Detail = { body: string; at?: string; to?: string }
+type Call = { sessionID: string; messageID: string; signal: AbortSignal; codemode?: boolean; automation?: unknown }
 type Input = { kind: string; details?: Detail[] }
 type Feedback = {
   kind: string; sourceID: string; round: string; candidate: Candidate; author: string; timestamp: number
@@ -165,8 +166,7 @@ export function review(root: string, session: Sessions, catalog: Catalog,
       signal.throwIfAborted()
       const config = settings(root)
       if (config.worker !== a.workerModel || config.reviewer !== a.reviewerModel ||
-          checkout.branch !== a.branch || checkout.worktree !== a.worktree ||
-          !eligible(await get(a.origin), a.origin, root)) throw Error("Team configuration changed")
+          checkout.branch !== a.branch || checkout.worktree !== a.worktree) throw Error("Team configuration changed")
       await checkout.prepare(a)
       const selected = await models(catalog, checkout.worktree, config, signal)
       verify(await get(a.worker), { ...a, role: "worker" }, selected.worker)

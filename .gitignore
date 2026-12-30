@@ -6,7 +6,6 @@
 /.opencode/*
 !/.opencode/agents/
 /.opencode/agents/*
-!/.opencode/agents/orchestrator.md
 !/.opencode/agents/worker.md
 !/.opencode/agents/reviewer.md
 !/.opencode/plugins/

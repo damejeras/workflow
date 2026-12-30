@@ -10,13 +10,12 @@ The new version verifies the assigned agent ID and a different receipt.
 Keep old histories for reference; retries and follow-ups for those teams
 require their original version. Follow the backup steps below.
 
-Check for local files at `AGENTS.md` and `.opencode/agents/{orchestrator,worker,reviewer}.md`
+Check for local files at `AGENTS.md` and `.opencode/agents/{worker,reviewer}.md`
 before updating. Reconcile local guidance and check for overrides of these
 agent IDs in project or global configuration. Agent-specific overrides
 for `build` no longer apply to these roles. OpenCode uses the Markdown body
-as the role's system prompt. Check the selected agent in existing root
-sessions: an explicit selection takes precedence over the new default.
-Select `orchestrator` before commissioning or retrying a team.
+as the role's system prompt. If an existing session or configuration explicitly selects
+the retired `orchestrator` agent, switch to your usual primary agent.
 
 ### Changing review protocols
 
@@ -101,9 +100,8 @@ There is no live migration. Do these steps **before replacing the old code**.
 
 ## Settings
 
-OpenCode discovers the tracked plugin automatically. At the workspace
-root the plugin sets `orchestrator` as the default agent. A nested project
-keeps its own default. The `worker` and `reviewer` definitions use
+OpenCode discovers the tracked plugin automatically. The plugin leaves
+the default agent unchanged. Root conversation guidance lives in `AGENTS.md`. The `worker` and `reviewer` definitions use
 `hidden: true` to keep them out of the general subagent picker. The plugin
 creates these sessions with the required team identity and permissions.
 See [AGENTS.md](../AGENTS.md) for the shared rules and role files.
@@ -118,12 +116,11 @@ for the probability of absence of each defect. See the [questions](../src/object
 
 ## Trust
 
-Use a cooperative workspace. Only `orchestrator` can delegate. The plugin
-checks the agent recorded on the assistant message that called the tool,
-so switching agents later cannot authorize a queued call. It checks the
-retained turn and inbox, rejects automation and synthetic or mixed inputs,
-and sends worker updates as queued synthetic data. Only a direct owner
-instruction authorizes commissioning. **Ordinary `session.prompt` can look
+Use a cooperative workspace. The plugin offers delegation wherever it loads.
+Only direct owner instructions authorize new work. Agents follow this rule;
+the tool does not check who called it or inspect messages for authorization.
+Notifications and pending messages do not invalidate an instruction.
+**Ordinary `session.prompt` can look
 like user input**, especially through the CLI. Metadata is not authentication.
 Do not give untrusted clients access to this service, let agents impersonate
 the owner or use ordinary prompts to inject workflow notifications. Keep
@@ -144,7 +141,7 @@ stubs Jev responses. It checks discovery before adding a project, native role is
 agent guidance, the nested project default, Code Mode
 calls, two structured rounds, delayed oversight, denied reviewer edits,
 manual compaction, repeated idle reminders, escalation and new instructions,
-permissions and forms on both children, message counts, notification authority,
+permissions and forms on both children, message counts,
 retry, restart with the old plugin entry, refs, template edits and unchanged Git
 configuration. It doesn't test credentials, real model judgment or live
 upgrades. Both commands keep fixtures inside this checkout.

@@ -25,4 +25,4 @@ before explicitly starting a new round.
 Recheck primary, HEAD, full message and clean status. Obtain fresh approval
 after any change. Report the round, approval reply ID, revision, message,
 checks and limitations or a specific blocker or owner question. Your final
-reply reaches the orchestrator natively.
+reply reaches the calling conversation automatically.

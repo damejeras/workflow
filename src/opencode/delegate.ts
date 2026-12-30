@@ -4,12 +4,11 @@ import { digest, evaluate } from "../objectives/evaluate"
 import { project } from "../project"
 import { settings } from "../settings"
 import {
-  authorize, eligible, history, members, pages, pending, teamKey,
+  history, members, pages, pending, teamKey,
   type Message, type Session, type Assignment, type Model, type Sessions, type Team,
 } from "./client"
 
 type Input = { repository: string; objective: string; force?: boolean }
-export type Call = { sessionID: string; messageID: string; signal: AbortSignal; codemode?: boolean; automation?: unknown }
 type Available = Model & {
   enabled: boolean; status: string; family?: string; variants: { id: string }[]; capabilities: { tools: boolean }
 }
@@ -171,8 +170,9 @@ export function delegation(root: string, session: Sessions, catalog: Catalog,
     const selected = await models(catalog, worktree, config, signal)
     const r: Assignment = { ...a, role: "reviewer" }
     const prompt = assignment(a, objective)
-    const unmoved = worker?.location.directory === root
-    if (worker) verify(worker, a, selected.worker, unmoved ? root : worktree)
+    const start = (await session.get({ sessionID: origin })).location.directory
+    const unmoved = worker?.location.directory === start
+    if (worker) verify(worker, a, selected.worker, unmoved ? start : worktree)
     if (reviewer) verify(reviewer, r, selected.reviewer)
     async function activity(id: string) {
       return [...await io.pending(id), ...await io.history(id)]
@@ -181,7 +181,7 @@ export function delegation(root: string, session: Sessions, catalog: Catalog,
       const messages = await activity(a.worker)
       if (receipt(messages, prompt)) return false
       if (messages.length !== 1 || messages[0].type !== "location-switched" ||
-          messages[0].location?.directory !== worktree || messages[0].previous?.location.directory !== root)
+          messages[0].location?.directory !== worktree || messages[0].previous?.location.directory !== start)
         throw new Error("Unexpected activity before assignment")
       return true
     }
@@ -203,7 +203,7 @@ export function delegation(root: string, session: Sessions, catalog: Catalog,
       })
       verify(s, member, selected[role], directory)
     }
-    if (!worker) await create(a, origin, root)
+    if (!worker) await create(a, origin, start)
     if (!worker || unmoved) {
       signal.throwIfAborted()
       await session.move({ sessionID: a.worker, directory: worktree })
@@ -212,7 +212,6 @@ export function delegation(root: string, session: Sessions, catalog: Catalog,
     if (!reviewer) await create(r, a.worker, worktree)
     await introduce(origin, result, signal)
     await checkout.prepare(a, true)
-    if (!eligible(await session.get({ sessionID: origin }), origin, root)) throw new Error("Origin unavailable")
     for (const member of [a, r])
       verify(await session.get({ sessionID: member[member.role] }), member, selected[member.role])
     if (!await beforeAssignment()) return result
@@ -229,14 +228,11 @@ export function delegation(root: string, session: Sessions, catalog: Catalog,
     input: shape({ repository: string, objective: string, force: { type: "boolean" } }, ["repository", "objective"]),
     output: { anyOf: [shape({ team: string, worker: string, reviewer: string, branch: string, worktree: string }),
       shape({ concerns: { type: "array", items: string } })] },
-    async execute(input: Input, call: Call) {
+    async execute(input: Input, call: { sessionID: string; signal: AbortSignal }) {
       const { sessionID, signal } = call
       const { repository, objective, force } = input
       if (typeof repository !== "string" || typeof objective !== "string" || !objective.trim() ||
           (force !== undefined && typeof force !== "boolean")) throw new Error("Invalid delegation input")
-      if (!call.codemode || call.automation || !eligible(await session.get({ sessionID }), sessionID, root))
-        throw new Error("Expected independent workspace Code Mode invocation")
-      authorize(await io.history(sessionID), call.messageID, await io.pending(sessionID))
       signal.throwIfAborted()
       const key = teamKey(root, sessionID, repository, digest(objective))
       const current = active.get(key)

@@ -1,12 +1,9 @@
 # Conversational engineering teams
 
 Start OpenCode in this workspace and discuss the result you want. On your
-explicit direction the orchestrator can commission a worker and independent
-reviewer. The worker is a child of the orchestrator and the reviewer a child of
-the worker. They share a fresh Git worktree. They discuss code locations and resolve findings
-in their sessions. The worker's final results come
-back to the original conversation. You and the orchestrator decide what to
-do with the result. The branch, worktree and both sessions remain available.
+explicit direction, the current conversation can commission a worker and
+an independent reviewer. They share a fresh Git worktree. The final result
+returns to your conversation for you to decide what to do next. The branch, worktree and both sessions remain available.
 
 **Upgrading?** [Drain and stop the old version first](../config/README.md#upgrade).
 
@@ -35,20 +32,19 @@ Each delegation looks up `repositories/<folder>/main` directly. Never run `git c
 workspace: ignored files include projects and local settings.
 
 Try “Delegate this to an engineering pair in shop: …” with the outcome, scope
-and how to verify it. Ask the orchestrator to check the worker's evidence or
-follow up in the same team. There is no automatic integration or cleanup.
+and how to verify it. Ask for a check of the worker's evidence or
+follow up with the same team. There is no automatic integration or cleanup.
 
 ## Editing instructions
 
-Start with [AGENTS.md](../AGENTS.md) for shared workspace rules. OpenCode
-loads each role from a native agent definition:
+[AGENTS.md](../AGENTS.md) contains shared rules and instructions for owner
+conversations at the workspace root. OpenCode uses your usual default agent.
+The plugin assigns two specialized roles when creating a team:
 
-- [Orchestrator](../.opencode/agents/orchestrator.md): owner conversations and commissioning.
 - [Worker](../.opencode/agents/worker.md): implementation and review requests.
 - [Reviewer](../.opencode/agents/reviewer.md): independent checks and decisions.
 
-The plugin selects the orchestrator by default at the workspace root and
-assigns the other roles when creating a team. Keep project conventions in
+Keep project conventions in
 the project's own `AGENTS.md` or its [template](../templates/README.md).
 
 ## Further reading

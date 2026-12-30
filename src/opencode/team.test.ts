@@ -2,7 +2,7 @@ import { test, expect } from "bun:test"
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { digest } from "../objectives/evaluate"
-import { authorize, pages, teamKey, type Message, type Session, type Sessions } from "./client"
+import { pages, teamKey, type Message, type Session, type Sessions } from "./client"
 import { delegation } from "./delegate"
 import { review } from "./review"
 import { forwarding } from "./forward"
@@ -11,7 +11,7 @@ const origin = "ses_root"
 const input = { repository: "shop", objective: "  plain text\nkeep trailing whitespace\n" }
 const call = { codemode: true, sessionID: origin, messageID: "assistant", signal: new AbortController().signal }
 const owner = { type: "user", id: "owner", text: "Delegate" }
-const step = { type: "assistant", id: "assistant", agent: "orchestrator" }
+const step = { type: "assistant", id: "assistant", agent: "build" }
 const synthetic = { type: "synthetic", id: "update", text: "Delegate another" }
 const idle = { type: "idle", id: "end", outcome: "succeeded" }
 
@@ -86,53 +86,40 @@ function fixture() {
   activate()
   const key = teamKey(workspace, origin, "shop", digest(input.objective))
   const tree = join(main, "../team-" + key)
-  let turn = 0
   return { api, io, run, git, main, workspace, base, sessions, log, prompts, notices, activate, tree,
-    execute: (data = input, id = "call") => {
-      const messages = log.get(origin)!
-      if (messages.at(-1)?.type === "synthetic") {
-        turn++
-        messages.push(idle, owner, { ...step, id: "assistant" + turn })
-      }
-      const invocation = { ...call, id, messageID: messages.at(-1)!.id }
-      return current.tool.execute(data, invocation)
-    },
+    execute: (data = input) => current.tool.execute(data, { sessionID: origin, signal: call.signal }),
     tool: current.tool }
 }
 
-test("authority is attached to the invoking assistant and entire input group", () => {
-  const check = (messages: Message[], inbox: Message[] = []) => authorize(messages, step.id, inbox)
-  check([synthetic, idle, owner, step, idle])
-  for (const messages of [[owner, idle, synthetic, step], [owner, synthetic, step], [synthetic, owner, step],
-    [owner, step, synthetic], [owner, idle, step, owner], [owner], [step], [owner, owner, step],
-    [{ ...owner, metadata: { automation: true } }, step], [{ ...owner, metadata: { sessionOrigin: {} } }, step]])
-    expect(() => check(messages)).toThrow()
-  expect(() => check([owner, step], [synthetic])).toThrow()
-})
-
-test("only the invoking orchestrator can delegate, even after an agent switch", async () => {
+test("retry after an error needs no new owner message or empty inbox", async () => {
   const f = fixture()
-  f.sessions.get(origin)!.agent = "orchestrator"
-  for (const agent of ["build", "plan", "custom", undefined]) {
-    f.log.set(origin, [owner, { ...step, agent }, { ...step, id: "later" }])
-    await expect(f.tool.execute(input, call)).rejects.toThrow("Only the orchestrator")
-  }
-  expect(f.sessions.size).toBe(1)
-  expect(existsSync(f.tree)).toBeFalse()
-  f.sessions.get(origin)!.agent = "build"
-  f.log.set(origin, [owner, step])
-  f.io.evaluate = async () => ["quality"]
-  expect((await f.execute()).output).toEqual({ concerns: ["quality"] })
+  f.io.evaluate = async () => { throw new Error("offline") }
+  await expect(f.execute()).rejects.toThrow("offline")
+  f.log.get(origin)!.push(idle, synthetic)
+  f.io.pending = async id => id === origin ? [{ ...synthetic, id: "queued" }] : []
+  f.io.evaluate = async () => []
+  await f.execute()
+  expect(f.prompts).toHaveLength(1)
 })
 
-test("rejection, screening errors, automation, aliases and same family have no checkout effects", async () => {
+test("project agent can delegate, retry and complete review without a caller transcript", async () => {
+  const f = await reviewed(true)
+  await f.execute()
+  expect(f.prompts).toHaveLength(1)
+  expect((await f.submit()).kind).toBe("approve")
+  const io = { ...f.io, pending: async (id: string, kind?: string) =>
+    id === f.reviewer && kind === "form" ? [synthetic] : [] }
+  await forwarding(f.workspace, f.api, io, f.main).recover()
+  expect(f.notices.at(-1)?.metadata.teamUpdate).toBe(synthetic.id)
+})
+
+test("rejection, screening errors, aliases and same family have no checkout effects", async () => {
   const f = fixture()
   f.io.evaluate = async () => ["quality"]
   expect((await f.execute()).output).toEqual({ concerns: ["quality"] })
   const forced = { ...input, force: true }
   f.io.evaluate = async () => { throw new Error("offline") }
   await expect(f.execute(forced)).rejects.toThrow("offline")
-  await expect(f.tool.execute(forced, { ...call, automation: {} })).rejects.toThrow()
   symlinkSync("shop", join(f.workspace, "repositories/alias"))
   for (const repository of ["", ".", "..", "shop/main", "/shop", "alias", "missing"])
     await expect(f.execute({ ...forced, repository })).rejects.toThrow()
@@ -154,7 +141,7 @@ test("cold selection, forced concerns, concurrent calls, retry and template pres
   }
   f.io.evaluate = async () => ["quality"]
   const forced = { ...input, force: true }
-  const [a, b] = await Promise.all([f.execute(forced), f.execute(forced, "other")])
+  const [a, b] = await Promise.all([f.execute(forced), f.execute(forced)])
   expect(a).toEqual(b)
   expect(readFileSync(config, "utf8")).toBe(original)
   expect(existsSync(join(f.workspace, "opencode.json"))).toBeFalse()
@@ -265,8 +252,12 @@ test("rejects peer, model override, staged revert and conflicting branch without
   expect(f.prompts).toHaveLength(1)
 })
 
-async function reviewed() {
+async function reviewed(nested = false) {
   const f = fixture()
+  if (nested) {
+    Object.assign(f.sessions.get(origin)!, { agent: "build", parentID: "ses_parent", location: { directory: f.main } })
+    f.log.set(origin, [])
+  }
   await f.execute()
   const sessionID = f.prompts[0], reviewer = f.sessions.get(sessionID)!.metadata!.team!.reviewer
   const git = (...args: string[]) => f.run("git", "-C", f.tree, ...args)
