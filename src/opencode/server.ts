@@ -1,3 +1,4 @@
+import { review } from "./review"
 import { root } from "../settings"
 import { eligible, request, type Sessions } from "./client"
 import { delegation } from "./delegate"
@@ -13,7 +14,7 @@ type PluginContext = {
   event: Events
   tool: { transform(fn: (editor: {
     namespace(input: { name: string; description: string }): void
-    add(tool: ReturnType<typeof delegation>["tool"]): void
+    add(tool: ReturnType<typeof delegation>["tool"] | ReturnType<typeof review>): void
   }) => void): Promise<unknown> }
   session: Sessions & {
     hook(name: "context", callback: (event: Context) => Promise<void>): Promise<unknown>
@@ -23,9 +24,16 @@ type PluginContext = {
 export default {
   id: "objective-workflow",
   async setup(ctx: PluginContext) {
-    if (ctx.location.directory !== root) return
-    const team = delegation(root, ctx.session, directory =>
-      request("model?" + new URLSearchParams({ "location[directory]": directory })))
+    const catalog = (directory: string) =>
+      request("model?" + new URLSearchParams({ "location[directory]": directory }))
+    if (ctx.location.directory !== root) {
+      if (ctx.location.directory.startsWith(root + "/repositories/")) {
+        const tool = review(root, ctx.session, catalog)
+        await ctx.tool.transform(editor => editor.add(tool))
+      }
+      return
+    }
+    const team = delegation(root, ctx.session, catalog)
     await ctx.tool.transform(editor => {
       editor.namespace({ name: "team", description: "Independent engineering pairs" })
       editor.add(team.tool)

@@ -1,20 +1,21 @@
+import { lstatSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { digest, evaluate } from "../objectives/evaluate"
 import { project } from "../project"
 import { settings } from "../settings"
 import {
   authorize, eligible, history, members, pages, pending, teamKey,
-  type Assignment, type Model, type Sessions, type Team,
+  type Message, type Session, type Assignment, type Model, type Sessions, type Team,
 } from "./client"
 
 type Input = { repository: string; objective: string; force?: boolean }
-type Call = { sessionID: string; messageID: string; signal: AbortSignal; codemode?: boolean; automation?: unknown }
+export type Call = { sessionID: string; messageID: string; signal: AbortSignal; codemode?: boolean; automation?: unknown }
 type Available = Model & {
   enabled: boolean; status: string; family?: string; variants: { id: string }[]; capabilities: { tools: boolean }
 }
 export type Catalog = (directory: string) => Promise<{ location: { directory: string }; data: Available[] }>
 
-async function models(catalog: Catalog, directory: string, config: ReturnType<typeof settings>, signal: AbortSignal) {
+export async function models(catalog: Catalog, directory: string, config: ReturnType<typeof settings>, signal: AbortSignal) {
   // A new location may initially expose only the first provider. Retry the
   // read as a unit so the two selections always share a catalog snapshot.
   for (const delay of [0, 200, 500, 1000, 2000, 4000]) {
@@ -40,8 +41,62 @@ async function models(catalog: Catalog, directory: string, config: ReturnType<ty
 
 const roles = ["worker", "reviewer"] as const
 const string = { type: "string", minLength: 1 }
-function shape(properties: Record<string, unknown>, required = Object.keys(properties)) {
+export function shape(properties: Record<string, unknown>, required = Object.keys(properties)) {
   return { type: "object", properties, required, additionalProperties: false }
+}
+
+// Preserve project rules and prevent direct edits to the worktree link.
+function permissions(role: Assignment["role"]) {
+  return [{ action: "edit", resource: role === "reviewer" ? "*" : "*.git", effect: "deny" }]
+}
+
+export function verify(s: Session, a: Assignment, model: Model, directory = a.worktree) {
+  if (!s || s.id !== a[a.role] || s.parentID !== (a.role === "worker" ? a.origin : a.worker) ||
+      s.fork || s.revert || s.time.archived != null || s.location.directory !== directory ||
+      s.agent !== "build" || !Bun.deepEquals(s.permissions, permissions(a.role)) || !sameModel(s.model, model) ||
+      !Bun.deepEquals(s.metadata?.team, a))
+    throw new Error(`Unexpected session ${a[a.role]}`)
+}
+
+export function sameModel(actual: Model | undefined, expected: Model) {
+  return actual?.id === expected.id && actual.providerID === expected.providerID &&
+    (actual.variant ?? "default") === (expected.variant ?? "default")
+}
+
+export async function assignment(a: Assignment, objective: string) {
+  const guidance = await Bun.file(join(import.meta.dir, "../agents/worker.md")).text()
+  const main = join(a.workspace, "repositories", a.repository, "main")
+  const text = `${guidance}\nTeam ${a.team}. Worker: ${a.worker}. Reviewer: ${a.reviewer}. Orchestrator: ${a.origin}.\nPrimary: ${main} at ${a.base}. Branch: ${a.branch}. Worktree: ${a.worktree}.\n\nObjective:\n${objective}`
+  return { sessionID: a.worker, id: "msg_" + digest(a.worker + ":assignment"), text }
+}
+
+export function receipt(messages: Message[], prompt: { id: string; text: string }) {
+  const match = messages.find(m => m.id === prompt.id)
+  if (match && (match.type !== "user" || (match.text ?? match.payload?.text) !== prompt.text))
+    throw new Error("Prompt mismatch")
+  return match
+}
+
+export async function send(session: Sessions, prompt: { sessionID: string; id: string; text: string }) {
+  const sent = await session.prompt({ ...prompt, delivery: "queue" })
+  if (sent.sessionID !== prompt.sessionID || !receipt([sent], prompt))
+    throw new Error("Invalid prompt receipt")
+}
+
+export function reservation(root: string, team: string) {
+  const path = join(root, ".team-" + team + ".json")
+  return {
+    read(): Assignment | undefined {
+      if (!lstatSync(path, { throwIfNoEntry: false })) return
+      if (!lstatSync(path).isFile()) throw new Error("Unsafe team record")
+      const a = JSON.parse(readFileSync(path, "utf8"))
+      if (!a?.identity || !a.base || a.team !== team) throw new Error("Invalid team record")
+      return a
+    },
+    save(a: Assignment) {
+      writeFileSync(path, JSON.stringify(a), { flag: "wx", mode: 0o600 })
+    },
+  }
 }
 
 export function delegation(root: string, session: Sessions, catalog: Catalog,
@@ -59,13 +114,23 @@ export function delegation(root: string, session: Sessions, catalog: Catalog,
   }
 
   async function introduce(origin: string, team: Team, signal: AbortSignal) {
-    const id = "msg_" + crypto.randomUUID().replaceAll("-", "")
+    const id = "msg_" + digest(team.team + ":introduction")
     const text = `Team ${team.team}\nWorker: ${team.worker}\nReviewer: ${team.reviewer}\nWorktree: ${team.worktree}\nBranch: ${team.branch}`
+    const inbox = await io.pending(origin)
+    const prior = (await io.history(origin)).find(m => m.id === id)
+    if (prior) {
+      if (prior.type !== "synthetic" || prior.metadata?.teamIntroduction !== id || prior.text !== text)
+        throw new Error("Conflicting introduction")
+      return
+    }
+    const queued = inbox.find(m => m.id === id)
+    if (queued && (queued.type !== "synthetic" || queued.payload?.metadata?.teamIntroduction !== id ||
+        queued.payload.text !== text)) throw new Error("Conflicting introduction")
     const observed = new Promise<void>(resolve => notices.set(id, { origin, text, resolve }))
     const stop = AbortSignal.any([signal, AbortSignal.timeout(60000)])
     try {
       await Promise.race([
-        Promise.all([observed, session.synthetic({
+        Promise.all([observed, queued || session.synthetic({
           sessionID: origin, id, text, description: text, metadata: { teamIntroduction: id },
         })]),
         new Promise((_, reject) => {
@@ -86,71 +151,75 @@ export function delegation(root: string, session: Sessions, catalog: Catalog,
     const result = { team, branch, worktree, ...ids }
     const sessions = await pages(cursor => session.list({ limit: 100, ...(cursor ? { cursor } : { order: "asc" }) }))
     const prior = roles.map(role => sessions.find(s => s.id === ids[role]))
-    const previous = prior.find(Boolean)?.metadata?.team
-    if (prior.some(Boolean) && (!previous?.identity || previous.team !== team))
-      throw new Error("Existing session lacks team identity")
-    if (!prior[0] && prior[1]) throw new Error("Missing original worker")
+    const record = reservation(root, team)
+    const previous = record.read()
+    const [worker, reviewer] = prior
+    if (!worker && reviewer) throw new Error("Missing original worker")
+    if (!previous && worker) throw new Error("Unexpected session without team record")
     if (!previous) {
       const concerns = await io.evaluate(objective, config.evaluator, config.jevThreshold)
       if (concerns.length && !force) return { concerns }
-      // Reject unavailable or aliased provider models before changing Git.
-      // The new location can have its own overrides; check again there.
       await models(catalog, checkout.main, config, signal)
     }
     signal.throwIfAborted()
     const identity = await checkout.prepare(previous)
+    const a: Assignment = {
+      ...result, ...identity, origin, role: "worker", repository, workspace: root,
+      objectiveHash: digest(objective), workerModel: config.worker, reviewerModel: config.reviewer,
+    }
+    if (previous && !Bun.deepEquals(previous, a)) throw new Error("Conflicting team record")
+    if (!previous) record.save(a)
     const selected = await models(catalog, worktree, config, signal)
-    const assignments = roles.map(role => {
-      const team: Assignment = {
-        ...result, ...identity, origin, role, repository, workspace: root, objectiveHash: digest(objective),
-      }
-      return { id: ids[role], title: `${repository} ${role}`, agent: "build",
-        model: selected[role], location: { directory: worktree }, metadata: { team } }
-    })
-    function verify(s: typeof prior[number], a: typeof assignments[number]) {
-      if (!s || s.id !== a.id || s.parentID || s.fork || s.time.archived != null ||
-          s.location.directory !== worktree || s.agent !== a.agent ||
-          s.model?.id !== a.model.id || s.model.providerID !== a.model.providerID ||
-          (s.model.variant ?? "default") !== (a.model.variant ?? "default") ||
-          !Bun.deepEquals(s.metadata?.team, a.metadata.team))
-        throw new Error(`Unexpected session ${a.id}`)
+    const r: Assignment = { ...a, role: "reviewer" }
+    const prompt = await assignment(a, objective)
+    const unmoved = worker?.location.directory === root
+    if (worker) verify(worker, a, selected.worker, unmoved ? root : worktree)
+    if (reviewer) verify(reviewer, r, selected.reviewer)
+    async function activity(id: string) {
+      return [...await io.pending(id), ...await io.history(id)]
     }
-    prior.forEach((s, i) => { if (s) verify(s, assignments[i]) })
-    const dispatch = []
-    for (const [i, a] of assignments.entries()) {
+    async function beforeAssignment() {
+      const messages = await activity(a.worker)
+      if (receipt(messages, prompt)) return false
+      if (messages.length !== 1 || messages[0].type !== "location-switched" ||
+          messages[0].location?.directory !== worktree || messages[0].previous?.location.directory !== root)
+        throw new Error("Unexpected activity before assignment")
+      return true
+    }
+    if (worker && unmoved) {
+      if (reviewer || (await activity(a.worker)).length) throw new Error("Unexpected activity before move")
+    } else if (worker && !await beforeAssignment()) {
+      if (!reviewer) throw new Error("Incomplete dispatched team")
+      return result
+    }
+    if (reviewer && (await activity(a.reviewer)).length)
+      throw new Error("Unexpected reviewer activity before assignment")
+    await checkout.prepare(a, true)
+    async function create(member: Assignment, parentID: string, directory: string) {
       signal.throwIfAborted()
-      if (!prior[i]) {
-        if (previous && !dispatch.length) throw new Error("Missing previously assigned session")
-        verify(await session.create(a), a)
-      }
-      const role = roles[i]
-      const guidance = await Bun.file(join(import.meta.dir, "../agents", role + ".md")).text()
-      const text = `${guidance}\nTeam ${team}. Worker: ${ids.worker}. Reviewer: ${ids.reviewer}. Orchestrator: ${origin}.\nPrimary: ${checkout.main} at ${identity.base}. Branch: ${branch}. Worktree: ${worktree}.\n\nObjective:\n${objective}`
-      const id = "msg_" + digest(a.id + ":assignment")
-      const inbox = await io.pending(a.id)
-      const messages = await io.history(a.id)
-      const receipt = [...messages, ...inbox].find(m => m.id === id)
-      if (receipt) {
-        if (dispatch.length) throw new Error("Missing earlier assignment")
-        if (receipt.type !== "user" || (receipt.text ?? receipt.payload?.text) !== text)
-          throw new Error("Assignment mismatch")
-      } else {
-        if (messages.length || inbox.length) throw new Error("Unexpected activity before assignment")
-        dispatch.push({ sessionID: a.id, id, text })
-      }
+      const role = member.role
+      const s = await session.create({
+        id: member[role], parentID, title: `${repository} ${role}`, agent: "build",
+        model: selected[role], permissions: permissions(role), metadata: { team: member },
+      })
+      verify(s, member, selected[role], directory)
     }
-    if (!dispatch.length) return result
+    if (!worker) await create(a, origin, root)
+    if (!worker || unmoved) {
+      signal.throwIfAborted()
+      await session.move({ sessionID: a.worker, directory: worktree })
+      verify(await session.get({ sessionID: a.worker }), a, selected.worker)
+    }
+    if (!reviewer) await create(r, a.worker, worktree)
     await introduce(origin, result, signal)
-    await checkout.prepare(identity, dispatch.length === 2)
-    for (const prompt of dispatch) {
-      signal.throwIfAborted()
-      if (!eligible(await session.get({ sessionID: origin }), origin, root)) throw new Error("Origin unavailable")
-      const a = assignments.find(a => a.id === prompt.sessionID)!
-      verify(await session.get({ sessionID: a.id }), a)
-      const sent = await session.prompt({ ...prompt, delivery: "queue" })
-      if (sent.id !== prompt.id || sent.sessionID !== a.id || sent.type !== "user" || sent.payload?.text !== prompt.text)
-        throw new Error("Invalid assignment receipt")
-    }
+    await checkout.prepare(a, true)
+    if (!eligible(await session.get({ sessionID: origin }), origin, root)) throw new Error("Origin unavailable")
+    for (const member of [a, r])
+      verify(await session.get({ sessionID: member[member.role] }), member, selected[member.role])
+    if (!await beforeAssignment()) return result
+    if ((await activity(a.reviewer)).length) throw new Error("Unexpected reviewer activity before assignment")
+    signal.throwIfAborted()
+    await send(session, prompt)
     return result
   }
 

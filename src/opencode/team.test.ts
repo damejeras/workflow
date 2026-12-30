@@ -4,7 +4,8 @@ import { join } from "node:path"
 import { digest } from "../objectives/evaluate"
 import { authorize, pages, teamKey, type Message, type Session, type Sessions } from "./client"
 import { delegation } from "./delegate"
-import { forwarding, replies } from "./forward"
+import { answer, review } from "./review"
+import { forwarding } from "./forward"
 
 const origin = "ses_root"
 const input = { repository: "shop", objective: "  plain text\nkeep trailing whitespace\n" }
@@ -43,10 +44,17 @@ function fixture() {
     async get({ sessionID }) { return sessions.get(sessionID)! },
     async create(a) {
       expect(sessions.has(a.id)).toBeFalse()
-      const s = { ...a, time: {} }
+      const s = { ...a, location: sessions.get(a.parentID)!.location, time: {} }
       sessions.set(a.id, s)
       log.set(a.id, [])
       return s
+    },
+    async wait() {},
+    async move({ sessionID, directory }) {
+      const s = sessions.get(sessionID)!
+      const previous = { location: s.location }
+      s.location = { directory }
+      log.get(sessionID)!.push({ type: "location-switched", id: "move", previous, location: s.location })
     },
     async prompt(p) {
       expect(notices[0].metadata.teamIntroduction).toBeTruthy()
@@ -135,10 +143,10 @@ test("cold selection, forced concerns, concurrent calls, retry and template pres
   expect(a).toEqual(b)
   expect(readFileSync(config, "utf8")).toBe(original)
   expect(existsSync(join(f.workspace, "opencode.json"))).toBeFalse()
-  expect(f.prompts).toHaveLength(2)
+  expect(f.prompts).toHaveLength(1)
   expect(f.notices).toHaveLength(1)
   for (const id of f.prompts) {
-    expect(f.log.get(id)![0].text!.endsWith(input.objective)).toBeTrue()
+    expect(f.log.get(id)!.at(-1)!.text!.endsWith(input.objective)).toBeTrue()
     expect(f.notices[0].text).toContain(id)
   }
   expect(f.git("rev-parse", "HEAD")).toBe(f.base)
@@ -147,7 +155,7 @@ test("cold selection, forced concerns, concurrent calls, retry and template pres
   writeFileSync(join(f.tree, "extra"), "user edit")
   f.activate()
   expect(await f.execute()).toEqual(a)
-  expect(f.prompts).toHaveLength(2)
+  expect(f.prompts).toHaveLength(1)
   expect(readFileSync(join(f.tree, "extra"), "utf8")).toBe("user edit")
   renameSync(f.tree, f.tree + "-saved")
   cpSync(f.tree + "-saved", f.tree, { recursive: true })
@@ -173,44 +181,220 @@ test("only explicit retry repairs a partial pair and dispatch; refuses changed m
   await forwarding(f.workspace, f.api, f.io).recover()
   expect(f.sessions.size).toBe(2)
   expect(f.prompts).toHaveLength(0)
-  f.api.prompt = async p => p.sessionID.startsWith("ses_r") ? Promise.reject(Error("interrupted")) : prompt(p)
+  f.api.prompt = async p => p.sessionID.startsWith("ses_w") ? Promise.reject(Error("interrupted")) : prompt(p)
   await expect(f.execute()).rejects.toThrow("interrupted")
   f.activate()
   f.api.prompt = prompt
   await f.execute()
-  expect(f.prompts).toHaveLength(2)
-  f.sessions.get(f.prompts[1])!.metadata!.team!.origin = "ses_other"
+  expect(f.prompts).toHaveLength(1)
+  ;[...f.sessions.values()].at(-1)!.metadata!.team!.origin = "ses_other"
   await expect(f.execute()).rejects.toThrow("Unexpected session")
 })
 
-test("retained history: multiple replies per idle, failures, permissions, restart and original root only", async () => {
+test("permission and form notices from both children survive concurrent events and restart", async () => {
   const f = fixture()
   await f.execute()
-  const worker = f.prompts[0]
-  const reply = (id: string) => ({ id, type: "assistant", finish: "stop", time: { completed: 1 },
-    content: [{ type: "reasoning", text: "private" }, { type: "text", text: id }] })
-  const records = [reply("question?"), { ...reply("attempt"), retry: {} }, { ...reply("tool"), finish: "tool-calls" },
-    { ...reply("summary"), type: "compaction" }, reply("report"), idle,
-    { ...idle, id: "empty" }, { ...idle, id: "failure", outcome: "failed" },
-    reply("before"), { ...idle, id: "stop", outcome: "interrupted" }]
-  expect(replies(records).map(r => r.text)).toEqual(["question?", "report", "Completed without a public reply.",
-    "Execution failed.", "before", "Execution interrupted."])
-  const transcript = f.log.get(worker)!
-  transcript.push(...records)
-  const io = { ...f.io, history: async (id: string) => pages<Message>(async cursor => {
-    const start = Number(cursor ?? 0)
-    return { data: f.log.get(id)!.slice(start, start + 2), cursor: { next: String(start + 2) } }
-  }), pending: async (id: string, kind?: string) => id === worker && kind ? [{ id: kind, type: kind }] : [] }
+  const children = [...f.sessions.keys()].slice(1)
+  const io = { ...f.io, pending: async (id: string, kind?: string) =>
+    children.includes(id) && kind ? [{ id: id + kind, type: kind }] : [] }
   const updates = forwarding(f.workspace, f.api, io)
-  await Promise.all([updates.schedule(worker), updates.recover()])
+  await Promise.all([...children.map(updates.schedule), updates.recover()])
   await forwarding(f.workspace, f.api, io).recover()
   const sent = f.notices.slice(1)
-  expect(sent.map(n => n.metadata.teamUpdate)).toEqual(["question?", "report", "empty", "failure", "before", "stop", "permission", "form"])
-  expect(sent.every(n => n.sessionID === origin && n.delivery === "queue" && n.resume && !n.text.includes("private"))).toBeTrue()
-  f.sessions.get(origin)!.time.archived = 1
-  transcript.push(reply("late"))
-  await updates.recover()
-  expect(f.notices.length).toBe(9)
+  expect(sent).toHaveLength(4)
+  expect(new Set(sent.map(n => n.metadata.teamUpdate)).size).toBe(4)
+  expect(sent.every(n => n.sessionID === origin && n.delivery === "queue" && n.resume)).toBeTrue()
+})
+
+test("creation, move and dispatch failures recover only missing steps across restart", async () => {
+  for (const stage of ["create", "move", "moved", "dispatch", "sent"]) {
+    const f = fixture()
+    const { create, move, prompt } = f.api
+    const fail = () => { throw Error("offline") }
+    if (stage === "create") f.api.create = fail
+    if (stage === "move") f.api.move = fail
+    if (stage === "moved") f.api.move = async p => { await move(p); fail() }
+    if (stage === "dispatch") f.api.prompt = fail
+    if (stage === "sent") f.api.prompt = async p => { await prompt(p); return fail() }
+    await expect(f.execute()).rejects.toThrow("offline")
+    writeFileSync(join(f.tree, "extra"), "preserve")
+    f.activate()
+    Object.assign(f.api, { create, move, prompt })
+    await f.execute()
+    expect(f.sessions.size).toBe(3)
+    expect(f.prompts).toHaveLength(1)
+    expect(f.notices).toHaveLength(1)
+    expect(f.log.get(f.prompts[0])!.filter(m => m.type === "location-switched")).toHaveLength(1)
+    expect(readFileSync(join(f.tree, "extra"), "utf8")).toBe("preserve")
+  }
+})
+
+test("rejects peer, model override, staged revert and conflicting branch without dispatch", async () => {
+  const f = fixture()
+  await f.execute()
+  const w = f.sessions.get(f.prompts[0])!
+  const r = f.sessions.get(w.metadata!.team!.reviewer)!
+  for (const s of [w, r]) {
+    const original = { ...s }
+    for (const change of [{ parentID: undefined }, { model: { id: "other", providerID: "test" } },
+      { revert: {} }, { permissions: undefined }, { agent: "plan" }]) {
+      Object.assign(s, change)
+      await expect(f.execute()).rejects.toThrow()
+      Object.assign(s, original, { revert: undefined })
+    }
+  }
+  f.run("git", "-C", f.tree, "switch", "-qc", "other")
+  await expect(f.execute()).rejects.toThrow("Checkout")
+  expect(f.prompts).toHaveLength(1)
+})
+
+async function reviewed() {
+  const f = fixture()
+  await f.execute()
+  const sessionID = f.prompts[0], reviewer = f.sessions.get(sessionID)!.metadata!.team!.reviewer
+  const git = (...args: string[]) => f.run("git", "-C", f.tree, ...args)
+  git("add", ".")
+  git("commit", "-qm", "test change")
+  const revision = git("rev-parse", "HEAD")
+  const messages = f.log.get(reviewer)!
+  const request = { requestID: "round1", evidence: "bun test" }
+  const tool = (timeout?: number) => review(f.workspace, f.api, async directory => ({
+    location: { directory },
+    data: [sessionID, reviewer].map(id => ({
+      ...f.sessions.get(id)!.model!, enabled: true, capabilities: { tools: true }, variants: [], status: "active",
+    })),
+  }), f.io, timeout)
+  function finish() {
+    const reply = { type: "assistant", id: "decision", finish: "stop", agent: "build",
+      model: f.sessions.get(reviewer)!.model, time: { completed: 1 },
+      content: [{ type: "text", text: `APPROVED round1 ${revision}\nApproved test change` }] }
+    messages.push(reply, idle)
+    f.log.get(sessionID)!.push({ ...synthetic, text: reply.content[0].text, time: { created: 2 },
+      metadata: { source: "subagent", childID: reviewer, state: "completed" } })
+  }
+  return { ...f, messages, tool, reviewer, request, finish, invocation: { ...call, codemode: false, sessionID } }
+}
+
+test("worker-only review, concurrent request, interrupted wait, retained retry and stale primary", async () => {
+  const f = await reviewed()
+  const tool = f.tool()
+  for (const sessionID of [origin, f.reviewer])
+    await expect(tool.execute(f.request, { ...f.invocation, sessionID })).rejects.toThrow()
+  expect(tool.options.codemode).toBeFalse()
+  await expect(tool.execute(f.request, { ...f.invocation, codemode: true })).rejects.toThrow("direct worker")
+  const controller = new AbortController()
+  const waitForReviewer = f.api.wait
+  f.api.wait = async ({ sessionID }) => {
+    expect(sessionID).toBe(f.reviewer)
+    controller.abort()
+  }
+  const wait = tool.execute(f.request, { ...f.invocation, signal: controller.signal })
+  await expect(tool.execute(f.request, f.invocation)).rejects.toThrow("already running")
+  await expect(wait).rejects.toThrow("interrupted")
+  expect(f.messages).toHaveLength(1)
+  const blocked = Promise.withResolvers<void>()
+  f.api.wait = () => blocked.promise
+  await expect(f.tool(250).execute(f.request, f.invocation)).rejects.toThrow("timed out")
+  blocked.resolve()
+  f.api.wait = waitForReviewer
+  f.finish()
+  expect((await f.tool().execute(f.request, f.invocation)).output.replyID).toBe("decision")
+  await expect(tool.execute({ ...f.request, evidence: "changed" }, f.invocation)).rejects.toThrow("mismatch")
+  f.git("commit", "--allow-empty", "-qm", "advance")
+  await expect(tool.execute(f.request, f.invocation)).rejects.toThrow("primary")
+  expect(f.prompts).toEqual([f.invocation.sessionID, f.reviewer])
+})
+
+test("staged revert, missing native result and unrelated notices leave the same request unresolved", async () => {
+  const f = await reviewed()
+  const w = f.sessions.get(f.invocation.sessionID)!
+  const prompt = f.api.prompt
+  f.api.prompt = async p => {
+    const sent = await prompt(p)
+    f.finish()
+    f.log.get(w.id)!.pop()
+    w.revert = {}
+    return sent
+  }
+  await expect(f.tool().execute(f.request, f.invocation)).rejects.toThrow("revert")
+  delete w.revert
+  const notice = { ...synthetic, time: { created: 2 }, text: "Unrelated oversight",
+    metadata: { source: "subagent", childID: f.reviewer, state: "completed" } }
+  f.log.get(w.id)!.push(notice)
+  await expect(f.tool(400).execute(f.request, f.invocation)).rejects.toThrow("timed out")
+  notice.text = f.messages[1].content![0].text
+  const receipt = await f.tool().execute(f.request, f.invocation)
+  expect(receipt.output.text).toBeUndefined()
+  expect(f.messages.filter(m => m.type === "user")).toHaveLength(1)
+  expect(f.prompts).toEqual([w.id, f.reviewer])
+})
+
+test("a reviewer shell write invalidates an otherwise successful reply", async () => {
+  const f = await reviewed()
+  const prompt = f.api.prompt
+  f.api.prompt = async p => {
+    const sent = await prompt(p)
+    f.run("sh", "-c", 'echo dirty > "$1/tracked"', "reviewer", f.tree)
+    f.finish()
+    return sent
+  }
+  await expect(f.tool().execute(f.request, f.invocation)).rejects.toThrow("Dirty team checkout")
+  expect(f.prompts).toEqual([f.invocation.sessionID, f.reviewer])
+})
+
+test("queued request survives lost response without resending; stale primary during review fails", async () => {
+  const f = await reviewed()
+  const prompt = f.api.prompt
+  f.api.prompt = async p => {
+    const sent = await prompt(p)
+    f.messages.pop()
+    f.io.pending = async id => id === f.reviewer ? [sent] : []
+    throw Error("response lost")
+  }
+  await expect(f.tool().execute(f.request, f.invocation)).rejects.toThrow("response lost")
+  const pending = f.io.pending
+  f.io.pending = async id => {
+    const inbox = await pending(id)
+    if (id === f.reviewer) {
+      f.messages.push(...inbox)
+      f.finish()
+      f.git("commit", "--allow-empty", "-qm", "advance")
+    }
+    return inbox
+  }
+  await expect(f.tool().execute(f.request, f.invocation)).rejects.toThrow("primary")
+  expect(f.prompts).toHaveLength(2)
+})
+
+test("pagination preserves prompt boundaries and detects repeated cursors", async () => {
+  const records = [owner, step, idle]
+  expect(await pages<Message>(async cursor => {
+    const start = Number(cursor ?? 0)
+    return { data: records.slice(start, start + 1), cursor: { next: String(start + 1) } }
+  })).toEqual(records)
+  await expect(pages(async () => ({ data: records, cursor: { next: "same" } }))).rejects.toThrow("cursor")
+})
+
+test("failed, empty, wrong model, unrelated, superseded and missing answers cannot satisfy a request", () => {
+  const model = { providerID: "test", id: "review" }
+  const reply = { ...step, model, agent: "build", finish: "stop", time: { completed: 1 },
+    content: [{ type: "text", text: "answer" }] }
+  const read = (...records: Message[]) => answer([owner, ...records], owner.id, model)
+  expect(read(reply)).toBeUndefined()
+  const streaming = { ...reply, finish: undefined, time: {} }
+  expect(read(streaming, idle)).toBeUndefined()
+  expect(read(reply, { ...owner, id: "oversight" }, streaming, idle)).toBeUndefined()
+  for (const type of ["synthetic", "compaction", "skill", "system"]) {
+    const tool = { ...step, finish: "tool-calls", content: [{ type: "tool" }] }
+    expect(read(tool, { ...synthetic, type }, reply, idle)?.reply).toEqual(reply)
+  }
+  for (const patch of [{ error: {} }, { retry: {} }, { content: [] }, { finish: "error" }, { model: undefined }])
+    expect(() => read({ ...reply, ...patch }, idle)).toThrow()
+  expect(() => read(reply, { ...idle, outcome: "failed" })).toThrow()
+  expect(() => read({ ...owner, id: "oversight" }, reply, idle)).toThrow()
+  expect(() => read(reply, idle, { ...owner, text: "Independent review request: two" })).toThrow()
+  expect(read(reply, idle, { ...owner, id: "later" }, { ...reply, id: "other" }, idle)?.reply.id).toBe(step.id)
+  expect(read(reply, { ...owner, id: "oversight" }, { ...reply, id: "other" }, idle)?.reply.id).toBe(step.id)
 })
 
 test("manual upgrade preserves legacy state, unrelated hooks, ignored config and projects", async () => {
@@ -262,7 +446,8 @@ test("interruption before observed introduction leaves unprompted sessions; pass
   const worker = f.prompts[0]
   f.log.set(origin, [owner, step])
   f.log.get(worker)!.push(idle)
-  await forwarding(f.workspace, f.api, f.io).recover()
+  await forwarding(f.workspace, f.api, { ...f.io, pending: async (id, kind) =>
+    id === worker && kind ? [synthetic] : [] }).recover()
   expect(f.notices.at(-1)?.resume).toBeFalse()
 })
 

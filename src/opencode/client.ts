@@ -6,17 +6,18 @@ export type Team = {
 }
 export type Assignment = Team & {
   workspace: string; repository: string; origin: string; role: "worker" | "reviewer"
-  base: string; identity: string; objectiveHash: string
+  workerModel: string; reviewerModel: string; base: string; identity: string; objectiveHash: string
 }
 export type Session = {
   id: string; parentID?: string; fork?: unknown; time: { archived?: number }
-  agent?: string; model?: Model; location: { directory: string }
+  revert?: unknown; permissions?: unknown[]; agent?: string; model?: Model; location: { directory: string }
   metadata?: { workflow?: unknown; team?: Assignment }
 }
 export type Message = {
   id: string; type: string; text?: string; metadata?: Record<string, unknown>
-  payload?: { text?: string }; finish?: string; outcome?: string; retry?: unknown
-  time?: { completed?: number }; error?: unknown; content?: { type: string; text?: string }[]
+  location?: { directory: string }; previous?: { location: { directory: string } }; model?: Model; agent?: string
+  payload?: { text?: string; metadata?: Record<string, unknown> }; finish?: string; outcome?: string; retry?: unknown
+  time?: { created?: number; completed?: number }; error?: unknown; content?: { type: string; text?: string }[]
 }
 type Page<T> = { data: T[]; cursor: { next?: string | null } }
 type Notice = {
@@ -25,8 +26,10 @@ type Notice = {
 }
 export type Sessions = {
   get(input: { sessionID: string }): Promise<Session>
-  create(input: { id: string; agent: string; title: string; location: { directory: string }
+  create(input: { id: string; agent: string; title: string; parentID: string; permissions: unknown[]
     model: Model; metadata: { team: Assignment } }): Promise<Session>
+  wait(input: { sessionID: string }): Promise<unknown>
+  move(input: { sessionID: string; directory: string }): Promise<unknown>
   prompt(input: { sessionID: string; id: string; text: string; delivery: "queue" }): Promise<Message & { sessionID: string }>
   synthetic(input: Notice): Promise<unknown>
   list(input: { order?: "asc"; limit: number; cursor?: string }): Promise<Page<Session>>
@@ -34,7 +37,7 @@ export type Sessions = {
 
 export function eligible(s: Session, id: string, root: string) {
   return s.id === id && /^ses_[\w-]+$/.test(id) && s.location.directory === root &&
-    !s.parentID && !s.fork && s.time.archived == null && !s.metadata?.workflow && !s.metadata?.team
+    !s.revert && !s.parentID && !s.fork && s.time.archived == null && !s.metadata?.workflow && !s.metadata?.team
 }
 
 export function teamKey(workspace: string, origin: string, repository: string, objectiveHash: string) {

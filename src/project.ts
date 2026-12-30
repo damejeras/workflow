@@ -67,6 +67,16 @@ export async function project(root: string, repository: string, team: string) {
   const worktree = join(folder, "team-" + team)
   return {
     main, branch, worktree,
+    async candidate() {
+      const primary = await check()
+      const revision = await git(worktree, "rev-parse", "HEAD")
+      ensure(!await git(worktree, "status", "--porcelain", "--untracked-files=all"), "Dirty team checkout")
+      if (revision === primary) return { primary, revision, unchanged: true }
+      ensure(await git(worktree, "show", "-s", "--format=%P", revision) === primary,
+        "Expected one commit directly on current primary")
+      const message = await git(worktree, "show", "-s", "--format=%B", revision)
+      return { primary, revision, message }
+    },
     async prepare(previous?: { base: string; identity: string }, initial = false) {
       const tip = await check()
       if (!previous) {

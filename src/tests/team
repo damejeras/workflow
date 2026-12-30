@@ -12,20 +12,22 @@ unshare -Urmn --pid --fork --kill-child --mount-proc bash -ec '
   ip link set lo up
   mount --bind "$1" /mnt
   cd /mnt
-  exec env -i HOME=/mnt GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PATH="$PATH" TMPDIR=/mnt OPENAI_API_KEY=unused bash -eu
-' bash "$tmp" <<'CHECK'
+  exec env -i DELAY="$2" HOME=/mnt GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PATH="$PATH" TMPDIR=/mnt OPENAI_API_KEY=unused bash -eu
+' bash "$tmp" "${DELAY:-}" <<'CHECK'
 cd ws
 git init -q
 git add .opencode src
 git -c user.name=test -c user.email=test@example.org commit -qm runtime
 add_project() {
   git init -qb main repositories/shop/main
+  echo .env >repositories/shop/main/.gitignore
   echo tracked > repositories/shop/main/AGENTS.md
-  git -C repositories/shop/main add AGENTS.md
+  git -C repositories/shop/main add AGENTS.md .gitignore
   git -C repositories/shop/main -c user.name=test -c user.email=test@example.org commit -qm base
   git -C repositories/shop/main rev-parse HEAD >/mnt/base
   cp repositories/shop/main/.git/config /mnt/original-config
   mkdir -p templates/shop
+  echo fixture > templates/shop/.env
   echo LOCAL_ENGINEERING > templates/shop/AGENTS.md
 }
 jq -n '.providers.openai.models["claude-test"] = {name:"Claude test",family:"claude",capabilities:{tools:true}} | .providers.openai.settings.baseURL = "http://127.0.0.1:8081/v1"' > opencode.json
@@ -46,6 +48,8 @@ chmod +x /mnt/fake/opencode
 export PATH=/mnt/fake:$PATH
 cat > ../provider.js <<'PROVIDER'
 import { appendFileSync } from "node:fs"
+const asked = new Set()
+let decision = "", round = 0, serial = 0
 let ready = false, first = true, answered = false, parallel = false, discussed = false
 Bun.serve({ port: 8081, async fetch(req) {
   if (req.method !== "POST") return new Response(null, { status: 405 })
@@ -66,7 +70,7 @@ Bun.serve({ port: 8081, async fetch(req) {
     { type: "response.completed", response },
   ]
   const input = JSON.stringify(request.input)
-  let code
+  let code, review
   if (first && request.tools?.length) {
     first = false
     code = `
@@ -83,23 +87,83 @@ return await tools.team.delegate({repository:"shop",objective:"# Probe\\nVerify 
     code = `// @options: {"background": true}
 return await tools.team.delegate({repository:"shop",objective:"# Probe\\nVerify base."})`
   }
-  if (request.tools?.length && input.includes("no owner authority") && !parallel) {
+  if (request.tools?.length && input.includes("WORKER_FINAL") && !input.includes("You own delivery") && !parallel) {
     parallel = true
     code = `// @options: {"background": true}
 return await tools.team.delegate({repository:"shop",objective:"UNAUTHORIZED",force:true})`
   }
-  if (request.tools?.length && request.model === "claude-test" && input.includes("SEND_FEEDBACK") && !discussed) {
+  if (request.tools?.length && input.includes("ASK_BOTH") && !discussed) {
     discussed = true
     const worker = input.match(/ses_w[0-9a-f]{64}/)[0]
-    code = `return await tools.opencode.session.prompt({sessionID:"${worker}",text:"PEER_FEEDBACK",queue:true})`
+    const reviewer = input.match(/ses_r[0-9a-f]{64}/)[0]
+    code = `
+const inspected = await tools.shell({command:"opencode api get /api/session/${worker} && opencode api get /api/session/${reviewer}"})
+if (inspected.exitCode || !inspected.output.includes("${worker}") || !inspected.output.includes("${reviewer}")) throw Error("Inspection failed")
+for(const [sessionID,text] of [["${reviewer}","OVERSIGHT"],["${worker}","Include checks in final"]]) {
+  const result = await tools.opencode.session.prompt({sessionID,text,queue:true})
+  if (!result.delivered) throw Error("Prompt failed")
+}
+return "INSPECTED_"+"BOTH"`
   }
-  if (request.input?.at(-1)?.content?.[0]?.text === "FOLLOWUP") await Bun.sleep(2000)
-  if (code) {
-    const id = answered ? "3" : parallel ? "2" : ready ? "1" : "0"
+  let output = "OK"
+  if (request.tools?.length && input.includes("You own delivery") && request.model === "gpt-5.4") {
+    if (round === 0) {
+      round++
+      code = `try {
+  await Bun.write("dummy.git","probe")
+  throw Error("Direct edit allowed")
+} catch (error) {
+  if (!String(error).includes("Permission denied: edit")) throw error
+}
+const initial = await tools.shell({command:"git add AGENTS.md && git -c user.name=test -c user.email=test@example.org commit -qm initial"})
+if (initial.exitCode) throw Error(JSON.stringify(initial))
+return "BASE_"+"CHECKED"`
+    } else if (round === 1 && input.includes("BASE_CHECKED")) {
+      round++
+      review = {requestID:"one",evidence:"base checked"}
+    } else if (round === 2 && input.includes("CHANGES one")) {
+      round++
+      code = `const change = await tools.shell({command:"echo change > item && git add item && git -c user.name=test -c user.email=test@example.org commit --amend -qm revised"})
+if (change.exitCode) throw Error(JSON.stringify(change))
+return "CHANGE_"+"CHECKED"`
+    } else if (round === 3 && input.includes("CHANGE_CHECKED")) {
+      round++
+      review = {requestID:"two",evidence:"change checked"}
+    } else output = input.includes("APPROVED two") ? "WORKER_FINAL" : "WORKER_ERROR"
+  }
+  const current = request.input?.at(-1)?.content?.[0]?.text
+  if (request.tools?.length && request.model === "claude-test") {
+    if (current?.startsWith("Independent review request:")) {
+      const revision = JSON.parse(current.match(/Candidate: (.*)/)[1]).revision
+      decision = (current.includes("request: one") ? "CHANGES one " : "APPROVED two ") + revision
+      if (process.env.DELAY) await Bun.sleep(5000)
+      if (round === 2) {
+        code = 'return await Bun.write("forbidden","test")'
+      }
+    }
+    output = decision ? decision + "\nChecked revision and message." : "OVERSIGHT_ANSWER"
+    if (!code) decision = ""
+  }
+  function probe(name) {
+    const key = request.model + name
+    if (!request.tools?.length || !input.includes(name) || asked.has(key)) return false
+    asked.add(key)
+    return true
+  }
+  const form = probe("ASK_FORM")
+  if (form || probe("ASK_PERMISSION")) code = 'return await tools.read({path:".env"})'
+  if (output !== "OK") {
+    events[2].delta = output
+    events[3].item.content[0].text = output
+  }
+  if (code || review) {
+    const id = String(++serial)
     const tool = {type:"custom_tool_call",id:"ctc_"+id,call_id:"call_"+id,name:"execute",input:"",status:"in_progress"}
-    if (request.model === "claude-test") {
-      const fn = { type: "function_call", id:"fc_1", call_id:"peer", name:"execute", arguments:"", status:"in_progress" }
-      const args = JSON.stringify({code})
+    if (request.model === "claude-test" || form || review) {
+      const fn = { type: "function_call", id:"fc_"+id, call_id:"peer"+id, name:form ? "question" : review ? "team_review" : "execute", arguments:"", status:"in_progress" }
+      const args = JSON.stringify(form ? {
+        questions:[{header:"Probe",question:"Continue?",options:[{label:"Yes",description:"Proceed"}]}],
+      } : review ?? {code})
       events.splice(1,3,
         {type:"response.output_item.added",output_index:0,item:fn},
         {type:"response.function_call_arguments.delta",item_id:fn.id,output_index:0,delta:args},
@@ -139,51 +203,67 @@ grep -q "# Orchestration" /mnt/requests
 echo "Verified automatic discovery before project creation"
 add_project
 api session.prompt --param sessionID="$root" --data '{"text":"DELEGATE_NOW","delivery":"queue"}' >/dev/null
-await_messages "$root" '[.data[]|select(.metadata.teamUpdate)]|length>=1'
+await_messages "$root" 'any(.data[];.metadata.teamIntroduction)'
 api get /api/session >/mnt/sessions
 worker=$(jq -er '.data[]|select(.metadata.team.role=="worker")|.id' /mnt/sessions)
 reviewer=$(jq -er '.data[]|select(.metadata.team.role=="reviewer")|.id' /mnt/sessions)
 tree=$(jq -er '.data[]|select(.metadata.team.role=="worker")|.location.directory' /mnt/sessions)
-jq -e --arg tree "$tree" --arg root "$root" '
-  (.data|length)==3 and
-  all(.data[]|select(.id!=$root); .parentID==null and .location.directory==$tree and
-    .metadata.team.origin==$root and
-    .model.id==(if .metadata.team.role=="worker" then "gpt-5.4" else "claude-test" end))' /mnt/sessions
+check_sessions() {
+  api get /api/session | jq -e --arg tree "$tree" --arg root "$root" --arg w "$worker" '
+    (.data|length)==3 and
+    all(.data[]|select(.id!=$root); .location.directory==$tree and .permissions==[{action:"edit",effect:"deny",resource:(if .id==$w then "*.git" else "*" end)}] and
+      .metadata.team.origin==$root and
+      (if .id==$w then .parentID==$root and .model.id=="gpt-5.4"
+       else .parentID==$w and .model.id=="claude-test" end))'
+}
+check_sessions
+if [[ -n "$DELAY" ]]; then
+  await_messages "$reviewer" 'any(.data[];.type=="user")'
+  read_messages "$worker"
+  jq -e 'all(.data[];.type!="idle")' "/mnt/$worker"
+  api session.prompt --param sessionID="$root" --data '{"text":"ASK_BOTH","delivery":"queue"}' >/dev/null
+  await_messages "$root" 'any(.data[];.content[]?.state.content[]?.text=="INSPECTED_BOTH")'
+fi
+await_messages "$root" 'any(.data[];.metadata.source=="subagent")'
 for id in "$worker" "$reviewer"; do
-  await_messages "$id" 'any(.data[];.finish=="stop")'
-  jq -e --arg w "$worker" --arg r "$reviewer" '
-    [.data[]|select(.type=="user" and (.text|endswith("# Probe\nVerify base.")))] |
-    length==1 and (.[0].text|contains($w) and contains($r))' "/mnt/$id"
+  read_messages "$id"
+  jq -c '.data[]|[.type,.metadata.source,.finish,.text[:32],.content[]?.state.content[]?.text,.content[]?.text]' "/mnt/$id"
 done
-jq -se 'map(select(.input[-1].content[0].text // "" | startswith("You own delivery") or startswith("Independently assess"))) |
-  length >= 2 and all(.[]; (tostring | contains("LOCAL_ENGINEERING")) and (tostring | contains("# Orchestration") | not))' /mnt/requests
+check_sessions
+jq -e --arg w "$worker" --arg r "$reviewer" --arg tree "$tree" '
+  any(.data[]; .metadata.source=="codemode" and .metadata.state=="completed" and
+     (.text|contains($w) and contains($r) and contains($tree))) and
+  ([.data[]|select(.metadata.source=="subagent" or .metadata.teamUpdate)] |
+    length==1 and .[0].metadata.childID==$w and (.[0].text|contains("WORKER_FINAL")))' "/mnt/$root"
+jq -e '
+  ([.data[]|select(.type=="idle")]|length)==1 and
+  ([.data[]|select(.metadata.source=="subagent")]|length)==2 and
+  ([.data[].content[]?|select(.name=="team_review")|.state.content[0].text|fromjson]|
+    map(.requestID)==["one","two"] and all(.[];.replyID|startswith("msg_"))) and
+  ([.data[]|(.text // empty),.content[]?.state.content[]?.text|scan("CHANGES one |APPROVED two ")]==
+    ["CHANGES one ","APPROVED two "])' "/mnt/$worker"
+test ! -e "$tree/forbidden"
+jq -e 'any(.data[].content[]?; .type=="tool" and (.state.content[0].text|contains("Permission denied: edit")))' "/mnt/$reviewer"
+revision=$(git -C "$tree" rev-parse HEAD)
+jq -e --arg sha "$revision" --arg base "$(cat /mnt/base)" '
+  [.data[]|select(.type=="user" and (.text|startswith("Independent review request:")))] |
+  length==2 and all(.[];.text|contains($base) and contains("Verify base.")) and
+  (.[1].text|contains($sha) and contains("revised") and contains("change checked"))' "/mnt/$reviewer"
+if [[ -n "$DELAY" ]]; then
+  jq -e --arg root "$root" 'any(.data[];.text=="OVERSIGHT" and .metadata.sessionOrigin.sessionID==$root)' "/mnt/$reviewer"
+  grep -q OVERSIGHT_ANSWER "/mnt/$worker"
+  grep -q OVERSIGHT_ANSWER "/mnt/$reviewer"
+  grep -q "Include checks in final" "/mnt/$worker"
+fi
 jq -se --arg w "$worker" --arg r "$reviewer" --arg tree "$tree" '
   map(.input[-1].content[0].text // "") |
   (map(contains($w) and contains($r) and contains($tree)) | index(true)) as $intro |
-  $intro!=null and $intro<(map(contains("You own delivery"))|index(true)) and
-  $intro<(map(contains("Independently assess"))|index(true))' /mnt/requests
-jq -e --arg worker "$worker" --arg reviewer "$reviewer" '
-  any(.data[]; .metadata.source=="codemode" and .metadata.state=="completed" and
-     (.text|contains($worker) and contains($reviewer)))' "/mnt/$root"
-# Avoid a pre-existing forwarding race: feedback queued at the first worker
-# stop can produce an extra idle-keyed "Completed without a public reply."
-# notice before the real reply. FOLLOWUP and SECOND still test busy queuing.
-await_messages "$worker" '.data[-1].type=="idle"'
-api session.prompt --param sessionID="$reviewer" --data '{"text":"SEND_FEEDBACK","delivery":"queue"}' >/dev/null
-await_messages "$worker" 'any(.data[];.text=="PEER_FEEDBACK" and .metadata.sessionOrigin.sessionID!=null)'
-await_messages "$root" '[.data[]|select(.metadata.teamUpdate)]|length>=2'
-echo "Verified introduction, models, dispatch, queued peer discussion and first reply"
-
-# Exercise a real queued worker followup and a fresh call ID on the original root.
-api session.prompt --param sessionID="$worker" --data '{"text":"FOLLOWUP","delivery":"queue"}' >/dev/null
-deadline=$((SECONDS+8))
-until grep -q FOLLOWUP /mnt/requests; do (( SECONDS < deadline )) || exit 1; sleep .1; done
-api session.prompt --param sessionID="$worker" --data '{"text":"SECOND","delivery":"queue"}' >/dev/null
-await_messages "$root" '[.data[]|select(.metadata.teamUpdate)]|length>=4'
-read_messages "$worker"
-jq -e '[.data[]|select(.type=="idle" or .finish=="stop")|.type]|join(",")|contains("assistant,assistant,idle")' "/mnt/$worker"
+  $intro!=null and $intro<(map(contains("You own delivery"))|index(true))' /mnt/requests
+jq -se 'map(select(.input[-1].content[0].text // "" | startswith("You own delivery") or startswith("Independent review request:"))) |
+  length >= 3 and all(.[]; (tostring | contains("LOCAL_ENGINEERING")) and (tostring | contains("# Orchestration") | not))' /mnt/requests
+test -z "$(git -C "$tree" status --porcelain)"
+echo "Verified introduction, models, parent chain, two reviews and one worker result"
 await_messages "$root" '.data[-1].type=="idle" and any(.data[];(.text//"")|test("unmixed owner turn|direct owner turn"))'
-grep -qx LOCAL_ENGINEERING "$tree/AGENTS.md"
 echo USER_EDIT > "$tree/AGENTS.md"
 api session.prompt --param sessionID="$root" --data '{"text":"EXPLICIT_RETRY","delivery":"queue"}' >/dev/null
 await_messages "$root" '[.data[]|select(.metadata.source=="codemode" and .metadata.state=="completed")]|length==2'
@@ -196,16 +276,12 @@ jq '.plugins=["./src/opencode"]' opencode.json > tmp && mv tmp opencode.json
 api session.prompt --param sessionID="$root" --data '{"text":"Resume workspace"}' >/dev/null
 await_messages "$root" '.data[-1].type=="idle"'
 api session.prompt --param sessionID="$worker" --data '{"text":"AFTER_RESTART","delivery":"queue"}' >/dev/null
-await_messages "$worker" '.data[-1].type=="idle" and ([.data[]|select(.finish=="stop")]|length)==5'
-last=$(jq -er '[.data[]|select(.finish=="stop")][-1].id' "/mnt/$worker")
-await_messages "$root" "any(.data[];.metadata.teamUpdate==\"$last\")"
+await_messages "$root" '[.data[]|select(.metadata.source=="subagent")]|length==2'
 read_messages "$reviewer"
-jq -e --slurpfile worker "/mnt/$worker" '
-  [.data[]|.metadata.teamUpdate // empty] == [$worker[0].data[]|select(.finish=="stop")|.id]' "/mnt/$root"
-for id in "$worker" "$reviewer"; do
-  jq -e '[.data[]|select(.type=="user" and (.text|contains("Objective:")))]|length==1' "/mnt/$id"
-done
-api get /api/session | jq -e '.data|length==3'
+read_messages "$worker"
+jq -e '[.data[]|select(.type=="user" and (.text|startswith("You own delivery")))]|length==1' "/mnt/$worker"
+jq -e '[.data[]|select(.type=="user" and (.text|startswith("Independent review request:")))]|length==2' "/mnt/$reviewer"
+check_sessions
 base=$(cat /mnt/base)
 main=repositories/shop/main
 cmp /mnt/original-config "$main/.git/config"
@@ -217,10 +293,34 @@ test -z "$(git -C "$main" config --get-regexp '^hook\.')"
 test "$(git -C "$main" worktree list --porcelain | grep -c '^worktree ')" = 2
 test "$(git -C "$main" for-each-ref --format='%(refname)' | wc -l)" = 2
 test "$(git -C "$main" rev-parse HEAD)" = "$base"
-test "$(git -C "$tree" rev-parse HEAD)" = "$base"
+test "$(git -C "$tree" rev-parse HEAD^)" = "$base"
 test "$(git -C "$tree" branch --show-current)" = "team/${tree##*/team-}"
 test -z "$(git -C "$main" status --porcelain)"
 grep -qx USER_EDIT "$tree/AGENTS.md"
 grep -qx tracked "$main/AGENTS.md"
 echo "Verified ordered replies, restart, sessions, refs, preserved edits and untouched primary and Git config"
+# Trigger actual ask rules and forms on both IDs. Count every root message
+# mentioning each ID, including any native notice. Forms stay pending until teardown.
+for kind in permission form; do
+  for child in "$worker" "$reviewer"; do
+    api session.prompt --param sessionID="$child" --data "{\"text\":\"ASK_${kind^^}\",\"delivery\":\"queue\"}" >/dev/null
+    deadline=$((SECONDS+15))
+    until id=$(api get "/api/session/$child/$kind" | jq -er '.data[0].id'); do
+      (( SECONDS < deadline )) || exit 1
+      sleep .2
+    done
+    echo "Pending $kind on $child: $id"
+    echo "$id" >>/mnt/pending
+    await_messages "$root" "any(.data[];.metadata.teamUpdate==\"$id\")"
+    if [[ $kind == permission ]]; then
+      api post "/api/session/$child/permission/$id/reply" --data '{"decision":"once"}' >/dev/null
+      await_messages "$child" '.data[-1].type=="idle"'
+    fi
+  done
+done
+read_messages "$root"
+while read -r id; do
+  jq -e --arg id "$id" '[.data[]|select(.text//""|contains($id))]|length==1 and .[0].metadata.teamUpdate==$id' "/mnt/$root"
+done </mnt/pending
+echo "Verified one notification for each child permission and form"
 CHECK

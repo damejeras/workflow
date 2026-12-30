@@ -2,6 +2,17 @@
 
 ## Upgrade
 
+### Between peer and nested teams
+
+Before upgrading **or rolling back**, pause new work, drain every active
+team and background call on its original version, resolve permissions and
+forms, and close workspace clients. Back up sessions, ignored identity
+records, projects, settings and matching source together. Never run both
+versions together. Existing peer teams have no native parents; there is no
+in-place migration. Keep their history and worktrees. If work remains, stay
+on or restore the matching version and finish there. Deleting a parent
+recursively deletes descendants. See [recovery](../objectives/README.md#recovery).
+
 ### From bin/setup
 
 **Before updating**, pause delegations and Git checkout operations, finish
@@ -100,12 +111,13 @@ Run `bun test` from the root for isolated Git, template, upgrade, screening,
 retry, interruption and delivery tests. The Bun tests use doubles for OpenCode, including paginated
 history, cold catalogs, races and error paths.
 
-Run `./src/tests/team` from the repository root for a disposable OpenCode
+Run `./src/tests/team` and `DELAY=1 ./src/tests/team` from the repository root for a disposable OpenCode
 2.6.7 loopback. It requires `jq`, `ip`, `unshare`, `mount`, `/mnt` and enabled
 user, PID, mount and network namespaces. The probe creates its own home,
 service and projects, uses a local scripted provider with two model IDs and
 stubs Jev responses. It checks discovery before adding a project, Code Mode
-calls, prompts, peer discussion, ordered replies, notification authority,
+calls, two native review rounds, delayed oversight, denied reviewer edits,
+permissions and forms on both children, message counts, notification authority,
 retry, restart with the old plugin entry, refs, template edits and unchanged Git
 configuration. It doesn't test credentials, real model judgment or live
 upgrades. Both commands keep fixtures inside this checkout.
