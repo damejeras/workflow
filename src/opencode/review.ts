@@ -173,7 +173,7 @@ export function review(root: string, session: Sessions, catalog: Catalog,
     const worker = a.role === "worker"
     if (!(worker ? ["request", "discuss"] : ["changes", "discuss", "approve"]).includes(input.kind))
       throw Error("Invalid feedback for this role")
-    const checkout = await project(root, a.repository, a.team)
+    const checkout = await project(root, a.repository, a.team, a.title)
     async function validate() {
       signal.throwIfAborted()
       const config = settings(root)

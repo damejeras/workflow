@@ -81,17 +81,17 @@ Bun.serve({ port: 8081, async fetch(req) {
     first = false
     code = `
 const catalog = search("team.delegate").items.find(item => item.path === "tools.team.delegate")
-if (!catalog || !["objective","force","repository","concerns","worker","reviewer"].every(k => catalog.signature.includes(k))) throw Error(JSON.stringify(catalog))
+if (!catalog || !["objective","force","repository","title","concerns","worker","reviewer"].every(k => catalog.signature.includes(k))) throw Error(JSON.stringify(catalog))
 return "EMPTY_WORKSPACE_" + "READY"`
   } else if (!ready && request.tools?.length && input.includes("DELEGATE_NOW")) {
     ready = true
     code = `// @options: {"background": true}
-return await tools.team.delegate({repository:"shop",objective:"# Probe\\nVerify base."})`
+return await tools.team.delegate({repository:"shop",title:"Verify base",objective:"# Probe\\nVerify base."})`
   }
   if (request.tools?.length && input.includes("EXPLICIT_RETRY") && !answered) {
     answered = true
     code = `// @options: {"background": true}
-return await tools.team.delegate({repository:"shop",objective:"# Probe\\nVerify base."})`
+return await tools.team.delegate({repository:"shop",title:"Different title",objective:"# Probe\\nVerify base."})`
   }
   if (probe("FOLLOW_UP_WORK")) {
     const worker = input.match(/ses_w[0-9a-f]{64}/)[0]
@@ -251,7 +251,7 @@ await_messages() {
 }
 grep -q EMPTY_WORKSPACE_READY /mnt/requests
 jq -se 'all(.[]; (.input | tostring) |
-  contains("WORKSPACE_RULES") and contains("Owner conversations at the workspace root") and
+  contains("WORKSPACE_RULES") and contains("Conversations I start at the workspace root") and
   (contains("WORKER_RULES") or contains("REVIEWER_RULES") | not))' /mnt/requests
 echo "Verified automatic discovery before project creation"
 add_project
@@ -266,7 +266,7 @@ check_sessions() {
   api get /api/session | jq -e --arg tree "$tree" --arg root "$root" --arg w "$worker" '
     (.data|length)==3 and
     all(.data[]|select(.id!=$root); .location.directory==$tree and .permissions==[{action:"edit",effect:"deny",resource:(if .id==$w then "*.git" else "*" end)}] and
-      .agent==.metadata.team.role and .metadata.team.origin==$root and
+      .title==("shop: Verify base ("+.agent+")") and .agent==.metadata.team.role and .metadata.team.origin==$root and
       (if .id==$w then .parentID==$root and .model.id=="gpt-5.4"
        else .parentID==$w and .model.id=="claude-test" end))'
 }
@@ -295,7 +295,7 @@ done
 check_sessions
 jq -e --arg w "$worker" --arg r "$reviewer" --arg tree "$tree" '
   any(.data[]; .metadata.teamIntroduction and
-    .text==("Worker: "+$w+"\nReviewer: "+$r+"\nWorktree: "+$tree)) and
+    .text==("shop: Verify base\nWorker: "+$w+"\nReviewer: "+$r+"\nWorktree: "+$tree)) and
   any(.data[]; .metadata.source=="codemode" and .metadata.state=="completed" and
      (.text|contains($w) and contains($r) and contains($tree) and (contains("team/")|not))) and
   ([.data[]|select(.metadata.source=="subagent" or .metadata.teamUpdate)] |
@@ -389,7 +389,8 @@ test "$(git -C "$main" worktree list --porcelain | grep -c '^worktree ')" = 2
 test "$(git -C "$main" for-each-ref --format='%(refname)' | wc -l)" = 2
 test "$(git -C "$main" rev-parse HEAD)" = "$base"
 test "$(git -C "$tree" rev-parse HEAD^)" = "$base"
-test "$(git -C "$tree" branch --show-current)" = "team/${tree##*/team-}"
+test "$tree" = "/mnt/ws/repositories/shop/team-verify-base"
+test "$(git -C "$tree" branch --show-current)" = "team/verify-base"
 test -z "$(git -C "$main" status --porcelain)"
 grep -qx USER_EDIT "$tree/AGENTS.md"
 grep -qx tracked "$main/AGENTS.md"
@@ -458,7 +459,7 @@ for kind in permission form; do
     done
     echo "Pending $kind on $child: $id"
     echo "$id" >>/mnt/pending
-    await_messages "$root" "any(.data[];.metadata.teamUpdate==\"$id\")"
+    await_messages "$root" "any(.data[];.metadata.teamUpdate==\"$id\" and (.text|contains(\"shop: Verify base (\")))"
     if [[ $kind == permission ]]; then
       api post "/api/session/$child/permission/$id/reply" --data '{"decision":"once"}' >/dev/null
       await_messages "$child" '.data[-1].type=="idle"'

@@ -1,6 +1,7 @@
 import { test, expect } from "bun:test"
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { project } from "../project"
 import { digest } from "../objectives/evaluate"
 import { pages, teamKey, type Message, type Session, type Sessions } from "./client"
 import { delegation } from "./delegate"
@@ -8,7 +9,7 @@ import { review } from "./review"
 import { forwarding } from "./forward"
 
 const origin = "ses_root"
-const input = { repository: "shop", objective: "  plain text\nkeep trailing whitespace\n" }
+const input = { repository: "shop", title: "Correct historical deal payouts", objective: "  plain text\nkeep trailing whitespace\n" }
 const call = { codemode: true, sessionID: origin, messageID: "assistant", signal: new AbortController().signal }
 const owner = { type: "user", id: "owner", text: "Delegate" }
 const step = { type: "assistant", id: "assistant", agent: "build" }
@@ -85,10 +86,72 @@ function fixture() {
   }
   activate()
   const key = teamKey(workspace, origin, "shop", digest(input.objective))
-  const tree = join(main, "../team-" + key)
+  const tree = join(main, "../team-correct-historical-deal-payouts")
   return { api, io, run, git, main, workspace, base, key, sessions, log, prompts, notices, activate, tree,
     execute: (data = input) => current.tool.execute(data, { sessionID: origin, signal: call.signal }),
     tool: current.tool }
+}
+
+test("titles label both children and Git without becoming assignment identity", async () => {
+  for (const repository of ["garden", "Garden"]) {
+    const f = fixture()
+    const folder = join(f.workspace, "repositories", repository)
+    renameSync(join(f.main, ".."), folder)
+    const data = { ...input, repository }
+    const first = await f.execute(data)
+    const worktree = join(folder, "team-correct-historical-deal-payouts")
+    const key = teamKey(f.workspace, origin, repository, digest(input.objective))
+    expect(first.output).toEqual({ worker: "ses_w" + key, reviewer: "ses_r" + key, worktree })
+    const git = (...args: string[]) => f.run("git", "-C", worktree, ...args)
+    expect(git("branch", "--show-current")).toBe("team/correct-historical-deal-payouts")
+    writeFileSync(join(worktree, "tracked"), "work in progress")
+    const refs = git("show-ref")
+    await expect(f.execute({ ...data, objective: "Another objective" })).rejects.toThrow(worktree)
+    f.activate()
+    expect(await f.execute({ ...data, title: "Something else" })).toEqual(first)
+    expect(f.sessions.size).toBe(3)
+    for (const s of [...f.sessions.values()].slice(1)) {
+      expect(s.title).toBe(`${repository}: Correct historical deal payouts (${s.agent})`)
+      expect(s.location.directory).toBe(worktree)
+    }
+    expect(f.prompts).toHaveLength(1)
+    expect(f.notices).toHaveLength(1)
+    expect(git("show-ref")).toBe(refs)
+    expect(readFileSync(join(worktree, "tracked"), "utf8")).toBe("work in progress")
+    f.run("git", "-C", join(folder, "main"), "worktree", "remove", "--force", worktree)
+    f.run("git", "-C", join(folder, "main"), "branch", "-d", "team/correct-historical-deal-payouts")
+    await expect(f.execute({ ...data, objective: "Another objective" })).rejects.toThrow("more specific")
+    expect(existsSync(worktree)).toBeFalse()
+  }
+})
+
+test("missing and unsafe titles stop before screening or creation", async () => {
+  const f = fixture()
+  f.io.evaluate = async () => { throw Error("unexpected screening") }
+  for (const title of [undefined, "", "   ", "...", "../escape", "a\nb", "a\u202eb", "a".repeat(61)])
+    await expect(f.execute({ ...input, title: title! })).rejects.toThrow("title")
+  expect(f.sessions.size).toBe(1)
+  expect(readdirSync(join(f.main, ".."))).toEqual(["main"])
+  expect(f.git("branch", "--list")).toBe("* main")
+})
+
+// Seed the pre-title worker at the point before its first move.
+async function legacyWorker(f: ReturnType<typeof fixture>) {
+  const checkout = await project(f.workspace, input.repository, f.key)
+  const { worktree, branch } = checkout
+  const worker = "ses_w" + f.key, reviewer = "ses_r" + f.key
+  await f.api.create({
+    id: worker, parentID: origin, agent: "worker", title: "shop worker",
+    permissions: [{ action: "edit", resource: "*.git", effect: "deny" }],
+    model: { providerID: "openai", id: "gpt-6.3-astra" },
+    metadata: { team: {
+      ...await checkout.prepare(), team: f.key, worker, reviewer, branch, worktree,
+      origin, role: "worker", repository: input.repository, workspace: f.workspace,
+      objectiveHash: digest(input.objective), workerModel: "openai/gpt-6.3-astra",
+      reviewerModel: "claude-agent/claude-opus-5-5",
+    } },
+  })
+  f.tree = worktree
 }
 
 test("retry after an error needs no new owner message or empty inbox", async () => {
@@ -145,7 +208,7 @@ test("cold selection, forced concerns, concurrent calls, retry and template pres
   expect(a).toEqual(b)
   const [worker, reviewer] = [...f.sessions.keys()].slice(1)
   expect(a.output).toEqual({ worker, reviewer, worktree: f.tree })
-  expect(f.notices[0].text).toBe(`Worker: ${worker}\nReviewer: ${reviewer}\nWorktree: ${f.tree}`)
+  expect(f.notices[0].text).toBe(`shop: ${input.title}\nWorker: ${worker}\nReviewer: ${reviewer}\nWorktree: ${f.tree}`)
   expect(readFileSync(config, "utf8")).toBe(original)
   expect(existsSync(join(f.workspace, ".team-" + f.key + ".json"))).toBeFalse()
   expect(existsSync(join(f.workspace, "opencode.json"))).toBeFalse()
@@ -175,7 +238,7 @@ test("without a worker, identify existing paths and branches before screening", 
   await expect(f.execute()).rejects.toThrow(f.tree)
   expect(readdirSync(f.tree)).toEqual([])
   renameSync(f.tree, f.tree + "-saved")
-  const branch = "team/" + f.key
+  const branch = "team/correct-historical-deal-payouts"
   f.git("branch", branch)
   await expect(f.execute()).rejects.toThrow(branch)
   expect(existsSync(f.tree)).toBeFalse()
@@ -218,6 +281,7 @@ test("permission and form notices from both children survive concurrent events a
   await Promise.all([...children.map(updates.schedule), updates.recover()])
   await forwarding(f.workspace, f.api, io).recover()
   const sent = f.notices.slice(1)
+  for (const n of sent) expect(n.text).toContain(f.sessions.get(n.metadata.child)!.title!)
   expect(sent).toHaveLength(4)
   expect(new Set(sent.map(n => n.metadata.teamUpdate)).size).toBe(4)
   expect(sent.every(n => n.sessionID === origin && n.delivery === "queue" && n.resume)).toBeTrue()
@@ -225,6 +289,7 @@ test("permission and form notices from both children survive concurrent events a
 
 test("retry accepts the exact prior introduction and rejects a changed branch before dispatch", async () => {
   const f = fixture()
+  await legacyWorker(f)
   const prompt = f.api.prompt
   f.api.prompt = async () => { throw Error("offline") }
   await expect(f.execute()).rejects.toThrow("offline")
@@ -265,7 +330,8 @@ test("restart stops at an orphan checkout but resumes missing steps with a worke
       expect(readFileSync(join(f.tree, "extra"), "utf8")).toBe("preserve")
       continue
     }
-    await f.execute()
+    await f.execute({ ...input, title: "Changed title" })
+    expect([...f.sessions.values()].at(-1)?.title).toBe(`shop: ${input.title} (reviewer)`)
     expect(f.sessions.size).toBe(3)
     expect(f.prompts).toHaveLength(1)
     expect(f.notices).toHaveLength(1)
@@ -295,8 +361,9 @@ test("rejects peer, model override, staged revert and conflicting branch without
   expect(f.prompts).toHaveLength(1)
 })
 
-async function reviewed(nested = false) {
+async function reviewed(nested = false, legacy = false) {
   const f = fixture()
+  if (legacy) await legacyWorker(f)
   if (nested) {
     Object.assign(f.sessions.get(origin)!, { agent: "build", parentID: "ses_parent", location: { directory: f.main } })
     f.log.set(origin, [])
@@ -362,7 +429,13 @@ test("child prompts omit routing labels and session IDs; approval retains exact 
 })
 
 test("exact legacy assignment survives restart and review; modified receipts fail", async () => {
-  const f = await reviewed()
+  const f = await reviewed(false, true)
+  expect(f.tree).toBe(join(f.main, "../team-" + f.key))
+  expect(f.gitTree("branch", "--show-current")).toBe("team/" + f.key)
+  expect(f.sessions.get(f.reviewer)?.title).toBe("shop reviewer")
+  f.io.pending = async (id, kind) => id === f.reviewer && kind === "form" ? [synthetic] : []
+  await forwarding(f.workspace, f.api, f.io).recover()
+  expect(f.notices.at(-1)).toMatchObject({ sessionID: origin, metadata: { teamUpdate: synthetic.id } })
   const a = f.sessions.get(f.invocation.sessionID)!.metadata!.team!
   const record = join(f.workspace, ".team-" + f.key + ".json")
   writeFileSync(record, "unreadable legacy data")
