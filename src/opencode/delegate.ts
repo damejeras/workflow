@@ -1,14 +1,14 @@
 import { join } from "node:path"
 import { digest, evaluate } from "../objectives/evaluate"
-import { project } from "../project"
+import { project, slug } from "../project"
 import { settings } from "../settings"
 import {
-  history, members, pages, pending, teamKey,
+  history, members, pages, pending, sessionTitle, teamKey, teamName,
   type Message, type Session, type Assignment, type Model, type Sessions,
 } from "./client"
 
 type Dispatch = Pick<Assignment, "worker" | "reviewer" | "worktree">
-type Input = { repository: string; objective: string; force?: boolean }
+type Input = { repository: string; title: string; objective: string; force?: boolean }
 type Available = Model & {
   enabled: boolean; status: string; family?: string; variants: { id: string }[]; capabilities: { tools: boolean }
 }
@@ -106,9 +106,10 @@ export function delegation(root: string, session: Sessions, catalog: Catalog,
 
   async function introduce(origin: string, team: Assignment, signal: AbortSignal) {
     const id = "msg_" + digest(team.team + ":introduction")
-    const text = `Worker: ${team.worker}\nReviewer: ${team.reviewer}\nWorktree: ${team.worktree}`
-    const legacy = `Team ${team.team}\n${text}\nBranch: ${team.branch}`
-    const matches = (value?: string) => value === text || value === legacy
+    const details = `Worker: ${team.worker}\nReviewer: ${team.reviewer}\nWorktree: ${team.worktree}`
+    const text = team.title ? `${teamName(team)}\n${details}` : details
+    const legacy = `Team ${team.team}\n${details}\nBranch: ${team.branch}`
+    const matches = (value?: string) => value === text || (!team.title && value === legacy)
     const inbox = await io.pending(origin)
     const prior = (await io.history(origin)).find(m => m.id === id)
     if (prior) {
@@ -136,20 +137,23 @@ export function delegation(root: string, session: Sessions, catalog: Catalog,
     }
   }
 
-  async function commission({ repository, objective, force }: Input, origin: string, team: string, signal: AbortSignal) {
+  async function commission({ repository, title, objective, force }: Input, origin: string, team: string, signal: AbortSignal) {
     const config = settings(root)
-    const checkout = await project(root, repository, team)
     const ids = members(team)
-    const { branch, worktree } = checkout
-    const result = { ...ids, worktree }
     const sessions = await pages(cursor => session.list({ limit: 100, ...(cursor ? { cursor } : { order: "asc" }) }))
     const prior = roles.map(role => sessions.find(s => s.id === ids[role]))
     const [worker, reviewer] = prior
     const previous = worker?.metadata?.team
     if (worker && (!previous?.identity || !previous.base)) throw new Error("Missing worker assignment metadata")
+    const original = previous ? previous.title : title
+    const checkout = await project(root, repository, team, original)
+    const { branch, worktree } = checkout
+    const result = { ...ids, worktree }
     if (!worker) {
-      await checkout.available()
       if (reviewer) throw new Error("Missing original worker")
+      if (sessions.some(s => s.metadata?.team?.worktree === worktree))
+        throw new Error(`Another assignment uses ${worktree}. Choose a more specific title.`)
+      await checkout.available()
       const concerns = await io.evaluate(objective, config.evaluator, config.jevThreshold)
       if (concerns.length && !force) return { concerns }
       await models(catalog, checkout.main, config, signal)
@@ -158,6 +162,7 @@ export function delegation(root: string, session: Sessions, catalog: Catalog,
     const identity = await checkout.prepare(previous)
     const a: Assignment = {
       ...result, team, branch, ...identity, origin, role: "worker", repository, workspace: root,
+      ...(original === undefined ? {} : { title: original }),
       objectiveHash: digest(objective), workerModel: config.worker, reviewerModel: config.reviewer,
     }
     const selected = await models(catalog, worktree, config, signal)
@@ -191,7 +196,7 @@ export function delegation(root: string, session: Sessions, catalog: Catalog,
       signal.throwIfAborted()
       const role = member.role
       const s = await session.create({
-        id: member[role], parentID, title: `${repository} ${role}`, agent: role,
+        id: member[role], parentID, title: sessionTitle(member), agent: role,
         model: selected[role], permissions: permissions(role), metadata: { team: member },
       })
       verify(s, member, selected[role], directory)
@@ -217,8 +222,10 @@ export function delegation(root: string, session: Sessions, catalog: Catalog,
   const tool = {
     name: "delegate",
     options: { namespace: "team", codemode: { idempotent: true } },
-    description: 'With explicit owner direction delegate plain text or Markdown to an independent pair. Exact repository folder. Use // @options: {"background": true}. Returns after dispatch. Force overrides quality findings only.',
-    input: shape({ repository: string, objective: string, force: { type: "boolean" } }, ["repository", "objective"]),
+    description: 'With explicit owner direction delegate plain text or Markdown to an independent pair. Exact repository folder. Choose a short task title yourself (up to 60 characters, use English words). Use // @options: {"background": true}. Returns after dispatch. Force overrides quality findings only.',
+    input: shape({
+      repository: string, title: { ...string, maxLength: 60 }, objective: string, force: { type: "boolean" },
+    }, ["repository", "title", "objective"]),
     output: { anyOf: [shape({ worker: string, reviewer: string, worktree: string }),
       shape({ concerns: { type: "array", items: string } })] },
     async execute(input: Input, call: { sessionID: string; signal: AbortSignal }) {
@@ -227,6 +234,7 @@ export function delegation(root: string, session: Sessions, catalog: Catalog,
       if (typeof repository !== "string" || typeof objective !== "string" || !objective.trim() ||
           (force !== undefined && typeof force !== "boolean")) throw new Error("Invalid delegation input")
       signal.throwIfAborted()
+      if (!slug(input.title)) throw new Error("Choose a short title with ASCII words or numbers (up to 60 characters)")
       const key = teamKey(root, sessionID, repository, digest(objective))
       const current = active.get(key)
       if (current) return { output: await current }

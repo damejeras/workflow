@@ -5,11 +5,11 @@ export type Team = {
   team: string; worker: string; reviewer: string; branch: string; worktree: string
 }
 export type Assignment = Team & {
-  workspace: string; repository: string; origin: string; role: "worker" | "reviewer"
+  title?: string; workspace: string; repository: string; origin: string; role: "worker" | "reviewer"
   workerModel: string; reviewerModel: string; base: string; identity: string; objectiveHash: string
 }
 export type Session = {
-  id: string; parentID?: string; fork?: unknown; time: { archived?: number }
+  id: string; title?: string; parentID?: string; fork?: unknown; time: { archived?: number }
   revert?: unknown; permissions?: unknown[]; agent?: string; model?: Model; location: { directory: string }
   metadata?: { team?: Assignment }
 }
@@ -40,6 +40,14 @@ export type Sessions = {
 
 export function teamKey(workspace: string, origin: string, repository: string, objectiveHash: string) {
   return digest(JSON.stringify([workspace, origin, repository, objectiveHash]))
+}
+
+export function teamName(a: Assignment) {
+  return a.title ? `${a.repository}: ${a.title}` : a.repository
+}
+
+export function sessionTitle(a: Assignment) {
+  return teamName(a) + (a.title ? ` (${a.role})` : ` ${a.role}`)
 }
 
 export function members(team: string) {

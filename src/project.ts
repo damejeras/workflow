@@ -48,11 +48,26 @@ async function git(cwd: string, ...args: string[]) {
   return out.replace(/\n$/, "")
 }
 
-export async function project(root: string, repository: string, team: string) {
+export function slug(title: string) {
+  if (typeof title !== "string" || title.length > 60 || title.trim() !== title ||
+      /[^a-zA-Z0-9 .,'&()+_-]/.test(title)) return
+  return title.toLowerCase().match(/[a-z0-9]+/g)?.join("-")
+}
+
+export function teamPaths(root: string, repository: string, team: string, title?: string) {
+  // Before titles, the assignment key doubled as the checkout name.
+  const name = title === undefined ? team : slug(title)
+  if (!name) return
+  return { branch: "team/" + name, worktree: join(root, "repositories", repository, "team-" + name) }
+}
+
+export async function project(root: string, repository: string, team: string, title?: string) {
   ensure(repository && !/[/\\\x00-\x1f]/.test(repository) && ![".", ".."].includes(repository),
     "Expected exact repository folder name")
-  const folder = join(root, "repositories", repository)
-  const main = join(folder, "main")
+  const paths = teamPaths(root, repository, team, title)
+  ensure(paths, "Invalid assignment title")
+  const { branch, worktree } = paths
+  const main = join(root, "repositories", repository, "main")
   const common = join(main, ".git")
   const primary = directoryID(common)
   const check = async () => {
@@ -63,8 +78,6 @@ export async function project(root: string, repository: string, team: string) {
     return git(main, "rev-parse", "--verify", "HEAD^{commit}")
   }
   await check()
-  const branch = "team/" + team
-  const worktree = join(folder, "team-" + team)
   async function available() {
     ensure(!lstatSync(worktree, { throwIfNoEntry: false }), `Inspect existing team path: ${worktree}`)
     const trees = await git(main, "worktree", "list", "--porcelain", "-z")
