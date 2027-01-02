@@ -64,5 +64,5 @@ and at least one commit. A team works next door, for example in
 `repositories/shop/team-disable-sold-out-sizes`, with optional
 [project templates](../templates/README.md).
 
-**Never run `git clean` at the workspace root.** Git ignores whole projects,
-local settings and team records here.
+**Never run `git clean` at the workspace root.** Git ignores whole projects
+and local settings here.

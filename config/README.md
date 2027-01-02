@@ -35,7 +35,9 @@ results as data. I trust the clients on this service, the providers and
 the projects: Git hooks run here and even an agent denied direct edits
 can write through the shell.
 
-## Upgrade
+<a name="upgrade"></a>
+
+## Why did a Git hook block delegation?
 
 `Inspect hook.workflow-templates before delegation` means the project's
 local Git config still has a `hook.workflow-templates.*` key. A stale

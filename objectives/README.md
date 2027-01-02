@@ -127,10 +127,9 @@ against the owner's goal. Report what changed, how it was verified and
 what remains open.
 
 Keep the checkout available for inspection until an authorized merge.
-After confirming the branch is merged and there's no work to lose
-(including ignored files), retire that team's worktree and local branch.
-The plugin does neither automatically. Preserve the sessions. Push and
-release each need their own explicit request.
+After merging, retire the team's worktree and local branch. The plugin
+does neither automatically. Push and release each need their own explicit
+request.
 
 ## Recovery
 
