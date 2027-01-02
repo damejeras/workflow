@@ -2,6 +2,7 @@
 !/.gitignore
 !/bunfig.toml
 !/AGENTS.md
+!/TASTE.md
 !/.opencode/
 /.opencode/*
 !/.opencode/agents/
