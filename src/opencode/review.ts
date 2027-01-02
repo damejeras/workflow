@@ -3,7 +3,7 @@ import { digest } from "../objectives/evaluate"
 import { project } from "../project"
 import { settings } from "../settings"
 import { history, members, pending, teamKey, type Assignment, type Message, type Model, type Sessions } from "./client"
-import { assignmentReceipt, models, receipt, reservation, sameModel, send, shape, verify, type Catalog } from "./delegate"
+import { assignmentReceipt, models, receipt, sameModel, send, shape, verify, type Catalog } from "./delegate"
 
 type Checkout = Awaited<ReturnType<typeof project>>
 type Candidate = Awaited<ReturnType<Checkout["candidate"]>>
@@ -138,8 +138,11 @@ export function review(root: string, session: Sessions, catalog: Catalog,
     if (!a) return
     if (a.workspace !== root || !["worker", "reviewer"].includes(a.role) || id !== a[a.role] ||
         a.team !== teamKey(root, a.origin, a.repository, a.objectiveHash) ||
-        !Bun.deepEquals(reservation(root, a.team).read(), { ...a, role: "worker" }) ||
+        !a.base || !a.identity ||
         a.worker !== members(a.team).worker || a.reviewer !== members(a.team).reviewer)
+      throw Error("Team identity mismatch")
+    const peer = a.role === "worker" ? "reviewer" : "worker"
+    if (!Bun.deepEquals((await get(a[peer])).metadata?.team, { ...a, role: peer }))
       throw Error("Team identity mismatch")
     const [ref, variant] = (a.role === "worker" ? a.workerModel : a.reviewerModel).split("#")
     const [providerID, model] = ref.split("/")
