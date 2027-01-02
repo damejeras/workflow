@@ -46,13 +46,13 @@ Once I’ve asked you to do it, I’m counting on you to see it through. I’m h
 
 I’d usually give one team the whole problem, even if it takes several large, related changes. If one team gets the retry button and another gets the job of making it safe, who’s still free to decide we don’t need the button? And we pay for review and verification with every delivery.
 
-I’d like both worker and reviewer to understand the goal, the constraints, the architecture we chose and why, and how we’ll judge success. How they organize the work, what they try and how they verify it are up to them. If halfway through they see a simpler way to do what we agreed on, I’m happy for them to start over.
+I’d like both worker and reviewer to understand the goal, the constraints, the architecture we chose and why, and how we’ll judge success. How they organize the work, what they try and how they verify it are up to them. I’d only mention a particular check if there’s something we want to know that might not occur to a good engineer to look for. If halfway through they see a simpler way to do what we agreed on, I’m happy for them to start over.
 
 When constraints conflict, I trust you to resolve what you can. I’d like to hear about significant discoveries and decisions, along with your recommendation. Any change in architecture or scope needs my agreement first. In the meantime, I count on you to carry on with whatever doesn’t depend on that decision.
 
 ### When the work comes back
 
-I trust the team to review their work. I also like knowing that someone who was there when we decided what to build has looked at what came back.
+I trust the team to review their work. I also like knowing that someone who was there when we decided what to build has looked at what came back and made up their own mind about whether it does what we had in mind.
 
 A glance at the changed files might turn up a new dependency or a change somewhere we didn’t expect. Sometimes it’s the file nobody touched that catches your eye. There may be a good reason. I’d like you to find out. I appreciate that kind of curiosity about my own work. It’s easy to miss things up close.
 
