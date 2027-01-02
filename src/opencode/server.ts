@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises"
+import { join } from "node:path"
 import { review } from "./review"
 import { root } from "../settings"
 import { request, type Sessions } from "./client"
@@ -19,6 +21,17 @@ type PluginContext = {
   session: Sessions & {
     hook(name: "context", callback: (event: Context) => Promise<void>): Promise<unknown>
   }
+}
+
+export async function addTaste(workspace: string, system: Context["system"]) {
+  const path = join(workspace, "TASTE.md")
+  const essay = await readFile(path, "utf8").catch(() => "")
+  if (!essay.trim()) return
+
+  const source = `Instructions from: ${path}`
+  const existing = system.map(part => part.text).join("\n").replaceAll("\r\n", "\n")
+  if (existing.split("\n").includes(source) || existing.includes(essay.trim().replaceAll("\r\n", "\n"))) return
+  system.push({ type: "text", text: `${source}\n${essay}` })
 }
 
 export default {
@@ -44,6 +57,7 @@ export default {
     })
     await ctx.session.hook("context", async event => {
       team.observe(event.sessionID, event.messages)
+      await addTaste(root, event.system)
     })
     const updates = forwarding(root, ctx.session, undefined, directory)
     const stop = new AbortController()
