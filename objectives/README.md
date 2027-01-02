@@ -93,8 +93,9 @@ or after feedback. It neither closes the outstanding round nor issues a decision
 
 ## Recovery
 
-Keep the original session, both IDs, inboxes, histories and ignored workspace
-`.team-<team>.json` identity record. **Deleting a parent recursively deletes
+Keep the original session, both IDs, inboxes, histories and Git worktree.
+OpenCode holds the assignments. The plugin ignores existing
+`.team-<team>.json` files; leave them in place. **Deleting a parent recursively deletes
 its children**: deleting the calling session loses both sessions; deleting the worker
 loses its reviewer. Do not delete, reparent or overwrite anything to retry.
 
@@ -107,9 +108,11 @@ result remains in child history. If commissioning was interrupted (including
 the 60-second introduction deadline), retry from the same session
 with the identical repository and objective including whitespace. This
 revalidates identities, models, roles, links and receipts, and resumes only
-missing steps. An interruption before recording a prepared checkout may
-leave unverified files. Stop for owner inspection on any mismatch, legacy
-peer team or unverified checkout.
+missing steps once the worker exists. Git creates the checkout before
+OpenCode creates the worker. If interrupted in between, retry stops at
+the existing path or branch. Inspect it with the owner; the plugin won't
+adopt or remove it. Stop for owner inspection on any mismatch or legacy
+peer team.
 
 A review timeout leaves the reviewer intact. Inspect both sessions under
 the original IDs. After an interrupted wait, failed execution or missing

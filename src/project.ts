@@ -65,8 +65,15 @@ export async function project(root: string, repository: string, team: string) {
   await check()
   const branch = "team/" + team
   const worktree = join(folder, "team-" + team)
+  async function available() {
+    ensure(!lstatSync(worktree, { throwIfNoEntry: false }), `Inspect existing team path: ${worktree}`)
+    const trees = await git(main, "worktree", "list", "--porcelain", "-z")
+    ensure(!trees.split("\0").includes("worktree " + worktree), `Inspect registered worktree: ${worktree}`)
+    const refs = await git(main, "for-each-ref", "--format=%(refname)", "refs/heads/" + branch)
+    ensure(!refs, `Inspect existing team branch: ${branch}`)
+  }
   return {
-    main, branch, worktree,
+    main, branch, worktree, available,
     async excerpt(revision: string, at: string) {
       const match = /^([^:\x00-\x1f]+)(?::([1-9]\d*)(?:-([1-9]\d*))?)?$/.exec(at)
       ensure(match && match[1].split("/").every(p => p && p !== "." && p !== ".."), "Invalid location")
@@ -98,8 +105,7 @@ export async function project(root: string, repository: string, team: string) {
         ensure(!keys.split("\0").some(key => key.startsWith("hook.workflow-templates.")),
           "Inspect hook.workflow-templates before delegation. See config/README.md#upgrade")
         // Exclusive reservation also refuses an empty unrelated directory.
-        const refs = await git(main, "for-each-ref", "--format=%(refname)", "refs/heads/" + branch)
-        ensure(!refs, "Team branch already exists")
+        await available()
         mkdirSync(worktree)
         await git(main, "worktree", "add", "-b", branch, worktree, tip)
       }

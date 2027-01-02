@@ -86,7 +86,7 @@ function fixture() {
   activate()
   const key = teamKey(workspace, origin, "shop", digest(input.objective))
   const tree = join(main, "../team-" + key)
-  return { api, io, run, git, main, workspace, base, sessions, log, prompts, notices, activate, tree,
+  return { api, io, run, git, main, workspace, base, key, sessions, log, prompts, notices, activate, tree,
     execute: (data = input) => current.tool.execute(data, { sessionID: origin, signal: call.signal }),
     tool: current.tool }
 }
@@ -144,6 +144,7 @@ test("cold selection, forced concerns, concurrent calls, retry and template pres
   const [a, b] = await Promise.all([f.execute(forced), f.execute(forced)])
   expect(a).toEqual(b)
   expect(readFileSync(config, "utf8")).toBe(original)
+  expect(existsSync(join(f.workspace, ".team-" + f.key + ".json"))).toBeFalse()
   expect(existsSync(join(f.workspace, "opencode.json"))).toBeFalse()
   expect(f.prompts).toHaveLength(1)
   expect(f.notices).toHaveLength(1)
@@ -164,13 +165,24 @@ test("cold selection, forced concerns, concurrent calls, retry and template pres
   await expect(f.execute()).rejects.toThrow("Checkout")
 })
 
-test("preserves unrelated linked checkout at deterministic path and branch", async () => {
+test("without a worker, identify existing paths and branches before screening", async () => {
   const f = fixture()
-  f.git("worktree", "add", "-b", "team/" + f.tree.split("team-").at(-1), f.tree)
-  writeFileSync(join(f.tree, "extra"), "unrelated")
-  await expect(f.execute()).rejects.toThrow()
+  f.io.evaluate = async () => ["quality"]
+  mkdirSync(f.tree)
+  await expect(f.execute()).rejects.toThrow(f.tree)
+  expect(readdirSync(f.tree)).toEqual([])
+  renameSync(f.tree, f.tree + "-saved")
+  const branch = "team/" + f.key
+  f.git("branch", branch)
+  await expect(f.execute()).rejects.toThrow(branch)
+  expect(existsSync(f.tree)).toBeFalse()
+  expect(f.git("rev-parse", branch)).toBe(f.base)
+  f.git("branch", "-d", branch)
+  f.git("worktree", "add", "--detach", f.tree)
+  renameSync(f.tree, f.tree + "-moved")
+  await expect(f.execute()).rejects.toThrow(f.tree)
+  expect(existsSync(f.tree)).toBeFalse()
   expect(f.sessions.size).toBe(1)
-  expect(readFileSync(join(f.tree, "extra"), "utf8")).toBe("unrelated")
 })
 
 test("only explicit retry repairs a partial pair and dispatch; refuses changed metadata", async () => {
@@ -208,7 +220,7 @@ test("permission and form notices from both children survive concurrent events a
   expect(sent.every(n => n.sessionID === origin && n.delivery === "queue" && n.resume)).toBeTrue()
 })
 
-test("creation, move and dispatch failures recover only missing steps across restart", async () => {
+test("restart stops at an orphan checkout but resumes missing steps with a worker", async () => {
   for (const stage of ["create", "move", "moved", "dispatch", "sent"]) {
     const f = fixture()
     const { create, move, prompt } = f.api
@@ -222,6 +234,14 @@ test("creation, move and dispatch failures recover only missing steps across res
     writeFileSync(join(f.tree, "extra"), "preserve")
     f.activate()
     Object.assign(f.api, { create, move, prompt })
+    if (stage === "create") {
+      const refs = f.git("show-ref")
+      await expect(f.execute()).rejects.toThrow(f.tree)
+      expect(f.sessions.size).toBe(1)
+      expect(f.git("show-ref")).toBe(refs)
+      expect(readFileSync(join(f.tree, "extra"), "utf8")).toBe("preserve")
+      continue
+    }
     await f.execute()
     expect(f.sessions.size).toBe(3)
     expect(f.prompts).toHaveLength(1)
@@ -240,7 +260,7 @@ test("rejects peer, model override, staged revert and conflicting branch without
   expect(r.agent).toBe("reviewer")
   for (const s of [w, r]) {
     const original = { ...s }
-    for (const change of [{ parentID: undefined }, { model: { id: "other", providerID: "test" } },
+    for (const change of [{ metadata: undefined }, { parentID: undefined }, { model: { id: "other", providerID: "test" } },
       { revert: {} }, { permissions: undefined }, { agent: "build" }, { agent: s === w ? "reviewer" : "worker" }]) {
       Object.assign(s, change)
       await expect(f.execute()).rejects.toThrow()
@@ -299,6 +319,21 @@ async function reviewed(nested = false) {
     JSON.parse((await pair.feedback.execute(data, invocation)).content)
   return { ...f, gitTree: git, revision, messages, tool, pair, reviewer, request, finish, invocation, peer, reply, respond, submit }
 }
+
+test("review verifies peer assignments and ignores old team files", async () => {
+  const f = await reviewed()
+  const a = f.sessions.get(f.invocation.sessionID)!.metadata!.team!
+  const record = join(f.workspace, ".team-" + f.key + ".json")
+  writeFileSync(record, "unreadable legacy data")
+  const peer = f.sessions.get(a.reviewer)!.metadata!.team!
+  peer.identity = "other"
+  await expect(f.tool().context(a.worker)).rejects.toThrow("Team identity mismatch")
+  await expect(f.submit()).rejects.toThrow("Team identity mismatch")
+  peer.identity = a.identity
+  expect(await f.tool().context(a.reviewer)).toContain(input.objective)
+  expect((await f.submit()).kind).toBe("approve")
+  expect(readFileSync(record, "utf8")).toBe("unreadable legacy data")
+})
 
 test("direct roles, standalone oversight and hand authority even on dirty tree", async () => {
   const f = await reviewed()

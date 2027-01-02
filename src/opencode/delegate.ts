@@ -1,4 +1,3 @@
-import { lstatSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { digest, evaluate } from "../objectives/evaluate"
 import { project } from "../project"
@@ -81,22 +80,6 @@ export async function send(session: Sessions, prompt: { sessionID: string; id: s
     throw new Error("Invalid prompt receipt")
 }
 
-export function reservation(root: string, team: string) {
-  const path = join(root, ".team-" + team + ".json")
-  return {
-    read(): Assignment | undefined {
-      if (!lstatSync(path, { throwIfNoEntry: false })) return
-      if (!lstatSync(path).isFile()) throw new Error("Unsafe team record")
-      const a = JSON.parse(readFileSync(path, "utf8"))
-      if (!a?.identity || !a.base || a.team !== team) throw new Error("Invalid team record")
-      return a
-    },
-    save(a: Assignment) {
-      writeFileSync(path, JSON.stringify(a), { flag: "wx", mode: 0o600 })
-    },
-  }
-}
-
 export function delegation(root: string, session: Sessions, catalog: Catalog,
   io = { evaluate, history, pending }) {
   const active = new Map<string, Promise<Team | { concerns: string[] }>>()
@@ -149,12 +132,12 @@ export function delegation(root: string, session: Sessions, catalog: Catalog,
     const result = { team, branch, worktree, ...ids }
     const sessions = await pages(cursor => session.list({ limit: 100, ...(cursor ? { cursor } : { order: "asc" }) }))
     const prior = roles.map(role => sessions.find(s => s.id === ids[role]))
-    const record = reservation(root, team)
-    const previous = record.read()
     const [worker, reviewer] = prior
-    if (!worker && reviewer) throw new Error("Missing original worker")
-    if (!previous && worker) throw new Error("Unexpected session without team record")
-    if (!previous) {
+    const previous = worker?.metadata?.team
+    if (worker && (!previous?.identity || !previous.base)) throw new Error("Missing worker assignment metadata")
+    if (!worker) {
+      await checkout.available()
+      if (reviewer) throw new Error("Missing original worker")
       const concerns = await io.evaluate(objective, config.evaluator, config.jevThreshold)
       if (concerns.length && !force) return { concerns }
       await models(catalog, checkout.main, config, signal)
@@ -165,8 +148,6 @@ export function delegation(root: string, session: Sessions, catalog: Catalog,
       ...result, ...identity, origin, role: "worker", repository, workspace: root,
       objectiveHash: digest(objective), workerModel: config.worker, reviewerModel: config.reviewer,
     }
-    if (previous && !Bun.deepEquals(previous, a)) throw new Error("Conflicting team record")
-    if (!previous) record.save(a)
     const selected = await models(catalog, worktree, config, signal)
     const r: Assignment = { ...a, role: "reviewer" }
     const prompt = assignment(a, objective)
