@@ -132,16 +132,3 @@ already allow actions outside this plugin.
 Run `bun test` from the root for isolated Git, template, upgrade, screening,
 retry, interruption and delivery tests. The Bun tests use doubles for OpenCode, including paginated
 history, cold catalogs, races and error paths.
-
-Run `./src/tests/team` and `DELAY=1 ./src/tests/team` from the repository root for a disposable OpenCode
-2.6.7 loopback. It requires `jq`, `ip`, `unshare`, `mount`, `/mnt` and enabled
-user, PID, mount and network namespaces. The probe creates its own home,
-service and projects, uses a local scripted provider with two model IDs and
-stubs Jev responses. It checks discovery before adding a project, native role isolation, edits to
-agent guidance, the nested project default, Code Mode
-calls, two structured rounds, delayed oversight, denied reviewer edits,
-manual compaction, ordinary blocker replies and new instructions,
-permissions and forms on both children, message counts,
-retry, restart with the old plugin entry, refs, template edits and unchanged Git
-configuration. It doesn't test credentials, real model judgment or live
-upgrades. Both commands keep fixtures inside this checkout.
