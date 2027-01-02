@@ -14,7 +14,7 @@ By the time we’ve worked out an idea together, there are two of us with reason
 
 We have [a team protocol](objectives/README.md) for commissioning work, verifying delivery and recovering from interruptions. It’s required reading before using a team and applies throughout.
 
-The worker and reviewer share a worktree. Primary checkouts stay untouched during delegation. Team branches, worktrees and sessions stay available for inspection.
+The worker and reviewer share a worktree. I like knowing that while they work, my primary checkout stays just as I left it. I’ll sometimes want to look around their worktree before we merge. Once we have, I’d be glad to see the worktree and branch go.
 
 ## Conversations I start at the workspace root
 
